@@ -1,0 +1,10 @@
+aiogram==3.7.0
+sqlalchemy[asyncio]
+asyncpg
+alembic
+redis[asyncio]
+qdrant-client
+httpx
+apscheduler
+python-dotenv
+boto3
