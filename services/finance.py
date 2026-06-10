@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, delete as sa_delete
 
 from db.database import AsyncSessionLocal
 from db.models import Expense
@@ -139,3 +139,44 @@ async def get_period_analytics(user_id: int, days: int = 7) -> dict:
         "change_pct": change_pct,
         "categories": categories,
     }
+
+
+async def find_expenses_today(user_id: int, amount: float) -> list[Expense]:
+    """Ищет расходы за сегодня по сумме. Возвращает список (может быть несколько)."""
+    today = date.today()
+    day_start = datetime(today.year, today.month, today.day, 0, 0, 0)
+    day_end   = datetime(today.year, today.month, today.day, 23, 59, 59)
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(Expense).where(
+                Expense.user_id == user_id,
+                Expense.amount == amount,
+                Expense.created_at >= day_start,
+                Expense.created_at <= day_end,
+            ).order_by(Expense.created_at.desc())
+        )
+        return list(result.scalars().all())
+
+
+async def delete_expense(user_id: int, expense_id: int) -> bool:
+    """Удаляет расход по id (с проверкой user_id). True если удалён."""
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            sa_delete(Expense).where(Expense.id == expense_id, Expense.user_id == user_id)
+        )
+        await session.commit()
+        return result.rowcount > 0
+
+
+async def update_expense(user_id: int, expense_id: int, new_amount: float) -> bool:
+    """Меняет сумму расхода по id (с проверкой user_id). True если изменён."""
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(Expense).where(Expense.id == expense_id, Expense.user_id == user_id)
+        )
+        exp = result.scalar_one_or_none()
+        if not exp:
+            return False
+        exp.amount = new_amount
+        await session.commit()
+        return True

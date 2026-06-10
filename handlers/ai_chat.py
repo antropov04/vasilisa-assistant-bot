@@ -45,7 +45,7 @@ async def _get_intent(message: Message) -> dict:
     key = (message.from_user.id, message.message_id)
     if key not in _intent_cache:
         _fast = classify(message.text)
-        if _fast["intent"] in ("QUERY_NOTES", "REPORT", "CANCEL_TASK", "CHECK_ITEM", "DELETE_NOTE", "CORRECTION", "MARK_DONE", "SMART_QUERY"):
+        if _fast["intent"] in ("QUERY_NOTES", "REPORT", "CANCEL_TASK", "CHECK_ITEM", "DELETE_NOTE", "CORRECTION", "MARK_DONE", "SMART_QUERY", "DELETE_EXPENSE", "EDIT_EXPENSE"):
             _intent_cache[key] = _fast
         else:
             try:
@@ -503,6 +503,66 @@ async def handle_delete_note(message: Message, intent_data: dict[str, Any]) -> N
     await _safe_answer(message, f"🗑 Запись {seq} удалена." if ok else f"Запись {seq} не найдена.")
 
 
+
+@router.message(IntentFilter("DELETE_EXPENSE"))
+async def handle_delete_expense(message: Message, intent_data: dict[str, Any]) -> None:
+    user_id = message.from_user.id
+    if user_id not in USER_CONFIG:
+        await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
+        return
+    from services.finance import find_expenses_today, delete_expense, get_daily_total
+    amount = intent_data.get("amount", 0)
+    if not amount or amount <= 0:
+        await _safe_answer(message, "⚠️ Не смог распознать сумму.")
+        return
+    found = await find_expenses_today(user_id, amount)
+    if not found:
+        await _safe_answer(message, f"Не нашёл трату {amount:.0f} руб. за сегодня.")
+        return
+    if len(found) > 1:
+        lines = "\n".join(f"• {e.description or '(без описания)'}" for e in found)
+        await _safe_answer(message, f"Нашёл {len(found)} траты по {amount:.0f} руб.:\n{lines}\nУточни описание.")
+        return
+    e = found[0]
+    await delete_expense(user_id, e.id)
+    daily = await get_daily_total(user_id)
+    text = f"🗑 Удалил: {amount:.0f} руб."
+    if e.description:
+        text += f" — {e.description}"
+    text += f"\nСегодня потрачено: {daily['total']:.0f} руб."
+    await _safe_answer(message, text)
+
+
+@router.message(IntentFilter("EDIT_EXPENSE"))
+async def handle_edit_expense(message: Message, intent_data: dict[str, Any]) -> None:
+    user_id = message.from_user.id
+    if user_id not in USER_CONFIG:
+        await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
+        return
+    from services.finance import find_expenses_today, update_expense, get_daily_total
+    old_amount = intent_data.get("old_amount", 0)
+    new_amount = intent_data.get("new_amount", 0)
+    if not old_amount or not new_amount or new_amount <= 0:
+        await _safe_answer(message, "⚠️ Не смог распознать суммы.")
+        return
+    found = await find_expenses_today(user_id, old_amount)
+    if not found:
+        await _safe_answer(message, f"Не нашёл трату {old_amount:.0f} руб. за сегодня.")
+        return
+    if len(found) > 1:
+        lines = "\n".join(f"• {e.description or '(без описания)'}" for e in found)
+        await _safe_answer(message, f"Нашёл {len(found)} траты по {old_amount:.0f} руб.:\n{lines}\nУточни описание.")
+        return
+    e = found[0]
+    await update_expense(user_id, e.id, new_amount)
+    daily = await get_daily_total(user_id)
+    text = f"✏️ Изменил: {old_amount:.0f} → {new_amount:.0f} руб."
+    if e.description:
+        text += f" — {e.description}"
+    text += f"\nСегодня потрачено: {daily['total']:.0f} руб."
+    await _safe_answer(message, text)
+
+
 @router.message(IntentFilter("RENAME_NOTE"))
 async def handle_rename_note(message: Message, intent_data: dict[str, Any]) -> None:
     user_id = message.from_user.id
@@ -534,11 +594,9 @@ async def handle_del_item(message: Message, intent_data: dict[str, Any]) -> None
 
 
 
-@router.message(IntentFilter("CORRECTION"))
-
 async def _extract_query_params(user_id: int, raw: str) -> tuple[list[str], str | None, str | None]:
     from services.ai_engine import call_openrouter_raw
-    from datetime import datetime
+    from datetime import datetime, timedelta
     import json
     _now = datetime.now()
     today = _now.strftime("%Y-%m-%d")
@@ -550,7 +608,7 @@ async def _extract_query_params(user_id: int, raw: str) -> tuple[list[str], str 
         "keywords — основы слов КОНКРЕТНОЙ темы (покупк, врач, звонк), 1-3 шт. "
         "Слова 'планы', 'дела', 'задачи', 'всё', 'что', 'напоминания' — НЕ тема, это запрос показать всё за период, для них keywords=[]. "
         "keywords=[] если конкретной темы нет.\n"
-        "'сегодня'→from=to=сегодня; 'завтра'→from=to=завтра; 'через N дней'→from=to=дата через N дней; "
+        "'сегодня'→from=to=сегодня; 'завтра'→from=to=завтра; 'через N дней'→ДИАПАЗОН from=сегодня, to=дата через N дней; "
         "'на неделю'/'на этой неделе'/'ближайшую неделю'→диапазон до ближайшего ВОСКРЕСЕНЬЯ включительно: "
         "from=сегодня, to=ближайшее воскресенье. НО если сегодня воскресенье — взять следующую полную неделю: "
         "from=завтра(понедельник), to=следующее воскресенье(+7). "
@@ -569,6 +627,17 @@ async def _extract_query_params(user_id: int, raw: str) -> tuple[list[str], str 
         kw = [str(k) for k in (data.get("keywords") or [])]
         df = data.get("date_from") if data.get("date_from") not in (None, "null", "") else None
         dt = data.get("date_to") if data.get("date_to") not in (None, "null", "") else None
+        import re as _re
+        _m = _re.search(r"через\s+(\d+)\s*дн", raw.lower())
+        if _m:
+            _n = int(_m.group(1))
+            _target = _now + timedelta(days=_n)
+            df = _target.strftime("%Y-%m-%d")
+            if _re.search(r"и\s+(позже|дальше|далее|потом)", raw.lower()):
+                _days_to_sun = (6 - _target.weekday()) % 7
+                dt = (_target + timedelta(days=_days_to_sun)).strftime("%Y-%m-%d")
+            else:
+                dt = df
         return (kw, df, dt)
     except Exception:
         return ([], None, None)
@@ -600,6 +669,7 @@ async def handle_smart_query(message: Message, intent_data: dict[str, Any]) -> N
     await _safe_answer(message, "\n".join(lines))
 
 
+@router.message(IntentFilter("CORRECTION"))
 async def handle_correction(message: Message, intent_data: dict[str, Any]) -> None:
     user_id = message.from_user.id
     if user_id not in USER_CONFIG:

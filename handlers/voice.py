@@ -59,6 +59,35 @@ async def transcribe_voice(audio_bytes: bytes, api_key: str) -> str:
     raise last_error
 
 
+async def synthesize_voice(text: str, api_key: str) -> bytes | None:
+    """
+    Озвучивает текст через OpenRouter TTS (GPT-4o Mini TTS).
+    Возвращает mp3-байты или None при ошибке (тогда отвечаем текстом).
+    """
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            response = await client.post(
+                "https://openrouter.ai/api/v1/audio/speech",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": "google/gemini-3.1-flash-tts-preview",
+                    "input": text,
+                    "voice": "Despina",
+                    "response_format": "mp3",
+                },
+            )
+            if response.status_code == 200:
+                return response.content
+            logger.warning("TTS failed: %s %s", response.status_code, response.text[:200])
+            return None
+    except Exception as e:
+        logger.warning("TTS exception: %s", e)
+        return None
+
+
 # ─── Маршрутизация по интенту ────────────────────────────────────────────────
 
 async def _route_intent(
@@ -210,8 +239,8 @@ async def _route_intent(
         from handlers.ai_chat import _extract_query_params
         from services.notes import smart_search
         raw = intent_data.get("raw") or transcript or ""
-        keywords, period = await _extract_query_params(user_id, raw)
-        res = await smart_search(user_id, keywords, period)
+        keywords, date_from, date_to = await _extract_query_params(user_id, raw)
+        res = await smart_search(user_id, keywords, date_from, date_to)
         notes, tasks = res["notes"], res["tasks"]
         if not notes and not tasks:
             body = f"По запросу «{raw}» ничего не нашёл."
@@ -266,6 +295,49 @@ async def _route_intent(
                 if la_text:
                     await save_correction(user_id, la_text, wrong_intent, right_intent)
                 body = "Поправку запомнил."
+
+    elif intent == "DELETE_EXPENSE":
+        from services.finance import find_expenses_today, delete_expense, get_daily_total
+        amount = intent_data.get("amount", 0)
+        if not amount or amount <= 0:
+            body = "⚠️ Не смог распознать сумму."
+        else:
+            found = await find_expenses_today(user_id, amount)
+            if not found:
+                body = f"Не нашёл трату {amount:.0f} руб. за сегодня."
+            elif len(found) > 1:
+                lines = ", ".join(e.description or "(без описания)" for e in found)
+                body = f"Нашёл {len(found)} траты по {amount:.0f} руб.: {lines}. Уточни описание."
+            else:
+                e = found[0]
+                await delete_expense(user_id, e.id)
+                daily = await get_daily_total(user_id)
+                body = f"🗑 Удалил: {amount:.0f} руб."
+                if e.description:
+                    body += f" — {e.description}"
+                body += f" Сегодня потрачено: {daily['total']:.0f} руб."
+
+    elif intent == "EDIT_EXPENSE":
+        from services.finance import find_expenses_today, update_expense, get_daily_total
+        old_amount = intent_data.get("old_amount", 0)
+        new_amount = intent_data.get("new_amount", 0)
+        if not old_amount or not new_amount or new_amount <= 0:
+            body = "⚠️ Не смог распознать суммы."
+        else:
+            found = await find_expenses_today(user_id, old_amount)
+            if not found:
+                body = f"Не нашёл трату {old_amount:.0f} руб. за сегодня."
+            elif len(found) > 1:
+                lines = ", ".join(e.description or "(без описания)" for e in found)
+                body = f"Нашёл {len(found)} траты по {old_amount:.0f} руб.: {lines}. Уточни описание."
+            else:
+                e = found[0]
+                await update_expense(user_id, e.id, new_amount)
+                daily = await get_daily_total(user_id)
+                body = f"✏️ Изменил: {old_amount:.0f} → {new_amount:.0f} руб."
+                if e.description:
+                    body += f" — {e.description}"
+                body += f" Сегодня потрачено: {daily['total']:.0f} руб."
 
     else:  # AI_CHAT / fallback
         mode = get_mode(transcript)
@@ -333,7 +405,7 @@ async def handle_voice(
             body = f"✅ Записал {len(intents)} задачи:\n" + "\n".join(lines)
         else:
             _fast = classify(transcript)
-            if _fast["intent"] in ("QUERY_NOTES", "REPORT", "CANCEL_TASK", "CHECK_ITEM", "DELETE_NOTE", "CORRECTION", "MARK_DONE", "SMART_QUERY"):
+            if _fast["intent"] in ("QUERY_NOTES", "REPORT", "CANCEL_TASK", "CHECK_ITEM", "DELETE_NOTE", "CORRECTION", "MARK_DONE", "SMART_QUERY", "DELETE_EXPENSE", "EDIT_EXPENSE"):
                 intent_data = _fast
             else:
                 intent_data = await smart_classify(transcript, user_id)

@@ -14,7 +14,7 @@ QDRANT_URL: str = os.environ["QDRANT_URL"]
 TIMEZONE: str = os.getenv("TIMEZONE", "UTC")
 S3_BUCKET: str = os.getenv("S3_BUCKET", "")
 
-# Конфиг на каждого пользователя: {user_id: {"key": "sk-or-..."}}
+# Per-user runtime configuration loaded from environment
 USER_CONFIG: dict[int, dict] = {}
 for uid in ALLOWED_USER_IDS:
     env_key = f"OPENROUTER_KEY_{uid}"

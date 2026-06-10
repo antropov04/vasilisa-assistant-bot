@@ -101,6 +101,7 @@ async def search_corrections(user_id: int, query: str, limit: int = 3) -> list[d
     if vector is None:
         return []
     try:
+        ensure_corr_collection()
         result = _client.query_points(
             collection_name=_CORR_COLLECTION,
             query=vector,
