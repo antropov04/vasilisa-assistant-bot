@@ -47,12 +47,12 @@ Models in use:
 
 ```bash
 # 1. Clone
-git clone https://github.com/<your-username>/assistant-bot.git
+git clone https://github.com/<your-username>/vasilisa-assistant-bot.git
 cd assistant-bot
 
 # 2. Configure environment
 cp .env.example .env
-# Edit .env — fill in BOT_TOKEN, ALLOWED_USER_IDS, OPENROUTER_KEY_<id>,
+# Edit .env — fill in BOT_TOKEN, OPENROUTER_API_KEY,
 # POSTGRES_URL, REDIS_URL, QDRANT_URL and optional S3 credentials
 
 # 3. Start infrastructure
