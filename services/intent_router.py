@@ -33,7 +33,7 @@ _TASK_WORDS = (
 _EXPENSE_WORDS = (
     "потратил", "заплатил", "купил", "расход", "трата",
     "стоило", "обошлось", "израсходовал", "списал",
-    "оплатил", "потрачено",
+    "оплатил",
 )
 _TRANSLATE_WORDS = (
     "переведи", "перевод", "translate", "как сказать по-английски",
@@ -61,30 +61,6 @@ _DEEP_TRIGGERS = (
     "проанализируй", "разбор", "стратегия", "бизнес-план",
     "сравни подробно", "что лучше выбрать", "плюсы и минусы",
     "оцени риски", "дай экспертное мнение",
-)
-_QUERY_NOTES_WORDS = (
-    "покажи заметки", "покажи мои заметки", "мои заметки", "все заметки",
-    "список заметок", "что в заметках", "что у меня в заметках",
-    "показать заметки", "заметки покажи", "посмотреть заметки",
-)
-
-_QUERY_TASKS_WORDS = (
-    "что ты должен мне напомнить",  # длинные фразы первыми
-    "что надо сделать",
-    "что ты должен",
-    "что запомнил",
-    "что запланировано",
-    "какие напоминания",
-    "какие задачи",
-    "покажи задачи",
-    "список задач",
-    "все задачи",
-    "все мои задачи",
-    "все дела",
-    "что сегодня",
-    "мои задачи",
-    "что не сделано",
-    "что у меня",
 )
 
 # ─── Парсер времени ──────────────────────────────────────────────────────────
@@ -223,46 +199,58 @@ def classify(text: str) -> dict[str, Any]:
     Приоритет: REPORT (exact) → CANCEL_TASK → QUERY_TASKS → TASK → EXPENSE → TRANSLATE → SEARCH → DEEP → AI_CHAT
     Fallback (UNKNOWN) → AI_CHAT
     """
-    # SMART_QUERY — сквозной поиск по теме+дате (приоритет выше REPORT/TASK)
-    _sq_trig = ("что у меня по", "что по", "покажи всё про", "покажи все про", "найди всё", "найди все",
-                "что насчёт", "покупки на", "дела на", "что купить", "что сегодня", "что на завтра",
-                "что на сегодня", "по покупк", "что с покупк", "что по делам", "что у меня на",
-                "что у меня через", "что через", "что запланировано", "какие планы", "планы на",
-                "что в планах", "что предстоит", "мои планы", "что мне нужно")
-    _lower_sq = text.lower()
-    if any(t in _lower_sq for t in _sq_trig):
-        return {"intent": "SMART_QUERY", "raw": text}
-
     # REPORT — точное совпадение (кнопки)
     if text.strip() in _REPORT_MAP:
         return {"intent": "REPORT", "type": _REPORT_MAP[text.strip()]}
 
     lower = text.lower()
 
-    # CORRECTION — поправка типа последней записи ("нет, это заметка")
+    # CORRECTION — поправка типа или перенос записи по номеру
     _corr_trig = ("нет это", "не задача", "не заметка", "не список", "это заметка",
                   "это задача", "это список", "должно быть замет", "должно быть задач",
                   "должно быть список", "переброс", "не туда", "в задачи", "в задачу",
-                  "это дело", "это надо сделать", "сделать надо", "это напоминание")
+                  "это дело", "это надо сделать", "сделать надо", "это напоминание",
+                  "перенес", "перенеси", "переведи в", "сделай заметк", "сделай список",
+                  "сделай задач", "преврати в")
     _has_corr = any(t in lower for t in _corr_trig)
     if _has_corr:
         _target = None
-        if "заметк" in lower:
+        # Направление ("в X") проверяем раньше общего вхождения
+        if "в заметк" in lower or "заметкой" in lower:
+            _target = "note"
+        elif "в список" in lower or "списком" in lower:
+            _target = "list"
+        elif "в задач" in lower or "задачей" in lower:
+            _target = "task"
+        elif "заметк" in lower:
             _target = "note"
         elif "список" in lower or "покупк" in lower:
             _target = "list"
         elif "задач" in lower or "дело" in lower or "напоминан" in lower or "сделать" in lower:
             _target = "task"
         if _target:
-            return {"intent": "CORRECTION", "target": _target}
-
-    # QUERY_NOTES — просмотр заметок
-    if any(w in lower for w in _QUERY_NOTES_WORDS):
-        return {"intent": "QUERY_NOTES"}
-
-    # QUERY_TASKS — запросы о существующих задачах → REPORT all_tasks
-    if any(w in lower for w in _QUERY_TASKS_WORDS):
-        return {"intent": "REPORT", "type": "all_tasks"}
+            _ORDINALS = {
+                "один": 1, "первый": 1, "первую": 1, "первая": 1, "первой": 1,
+                "два": 2, "второй": 2, "вторую": 2, "второго": 2, "второе": 2,
+                "три": 3, "третий": 3, "третью": 3, "третьего": 3, "трёх": 3,
+                "четыре": 4, "четвёртый": 4, "четвёртую": 4, "четвёртой": 4,
+                "пять": 5, "пятый": 5, "пятую": 5, "пятой": 5,
+                "шесть": 6, "шестой": 6, "шестую": 6,
+                "семь": 7, "седьмой": 7, "седьмую": 7,
+                "восемь": 8, "восьмой": 8, "восьмую": 8,
+                "девять": 9, "девятый": 9, "девятую": 9,
+                "десять": 10, "десятый": 10, "десятую": 10,
+            }
+            _seq_num = None
+            _dm = re.search(r'\b(\d+)\b', lower)
+            if _dm:
+                _seq_num = int(_dm.group(1))
+            else:
+                for _w, _n in _ORDINALS.items():
+                    if _w in lower:
+                        _seq_num = _n
+                        break
+            return {"intent": "CORRECTION", "target": _target, "seq_num": _seq_num}
 
     # CANCEL_TASK — отмена/удаление задач
     if any(w in lower for w in _CANCEL_WORDS):
@@ -316,22 +304,47 @@ def classify(text: str) -> dict[str, Any]:
         _item = text
         return {"intent": "CHECK_ITEM", "seq_num": _seq, "item": _item or None}
 
-    # EDIT_EXPENSE — правка суммы траты ("не 110 а 100", "измени трату 110 на 100", "исправь трату 110 на 100")
+    # EDIT_EXPENSE — правка суммы траты
     _edit_trig = ("измени трат", "измени расход", "исправь трат", "исправь расход",
-                  "поправь трат", "поправь расход", "не туда сумм")
-    _nums = re.findall(r"\d+(?:[.,]\d+)?", lower)
+                  "поправь трат", "поправь расход", "не туда сумм",
+                  "изменить трат", "изменить расход", "исправить трат", "исправить расход",
+                  "поправить трат", "поправить расход")
     _is_edit = any(t in lower for t in _edit_trig)
-    # паттерн "не N а M" / "не N, а M" (только если есть слово трат/расход/руб поблизости ИЛИ это явная правка)
+    # паттерн "не N а M" / "не N, а M"
     _ne_a = re.search(r"не\s+\d+(?:[.,]\d+)?\s*,?\s*а\s+\d+", lower)
-    if (_is_edit or _ne_a) and len(_nums) >= 2 and not any(w in lower for w in ("заметк", "список", "задач")):
-        _old = float(_nums[0].replace(",", "."))
-        _new = float(_nums[1].replace(",", "."))
-        return {"intent": "EDIT_EXPENSE", "old_amount": _old, "new_amount": _new}
+    if _is_edit or _ne_a:
+        _nums = re.findall(r"\d+(?:[.,]\d+)?", lower)
+        if len(_nums) >= 2 and not any(w in lower for w in ("заметк", "список", "задач")):
+            # "трату/рату (номер) N на M" — устойчиво к ASR-опечаткам (срезанная первая буква)
+            _seq_pat = re.search(r"(?:трат\w*|рат\w*|затрат\w*|покупк\w*|расход\w*)\s*(?:номер\s*)?(\d+)\s*на\s*(\d+(?:[.,]\d+)?)", lower)
+            if not _seq_pat:
+                _seq_pat = re.search(r"(?:номер|#)\s*(\d+)\s*на\s*(\d+(?:[.,]\d+)?)", lower)
+            if _seq_pat:
+                _seq = int(_seq_pat.group(1))
+                _new = float(_seq_pat.group(2).replace(",", "."))
+                return {"intent": "EDIT_EXPENSE", "day_seq": _seq, "new_amount": _new}
+            # старая схема: "не 110 а 100" — по сумме
+            _old = float(_nums[0].replace(",", "."))
+            _new = float(_nums[1].replace(",", "."))
+            return {"intent": "EDIT_EXPENSE", "old_amount": _old, "new_amount": _new}
 
-    # DELETE_EXPENSE — удаление траты ("удали трату 110", "убери расход 110")
-    _del_trig = ("удали трат", "удали расход", "убери трат", "убери расход",
-                 "удалить трат", "удалить расход", "сотри трат", "сотри расход")
+    # DELETE_EXPENSE — удаление траты по номеру или сумме
+    _del_trig = ("удали трат", "удали расход", "удали затрат", "удали покупк",
+                 "убери трат", "убери расход", "убери затрат", "убери покупк",
+                 "удалить трат", "удалить расход", "удалить затрат", "удалить покупк",
+                 "убрать трат", "убрать расход", "сотри трат", "сотри расход",
+                 "стереть трат", "стереть расход",
+                 "удали рат", "убери рат", "удалить рат", "убрать рат")
     if any(t in lower for t in _del_trig):
+        # по номеру: "удали трату номер N" / "удали расход 3"
+        _del_seq = re.search(
+            r"(?:удал\w*|убер\w*|убрат\w*|сотр\w*|стер\w*)\s+(?:трат\w*|рат\w*|затрат\w*|покупк\w*|расход\w*)\s*(?:номер\s*)?(\d+)",
+            lower)
+        if not _del_seq:
+            _del_seq = re.search(r"(?:номер|#)\s*(\d+)", lower)
+        if _del_seq:
+            return {"intent": "DELETE_EXPENSE", "day_seq": int(_del_seq.group(1))}
+        # старая схема: по сумме
         _amt = _parse_amount(text)
         if _amt is not None:
             return {"intent": "DELETE_EXPENSE", "amount": _amt}
@@ -405,7 +418,8 @@ async def smart_classify(text: str, user_id: int) -> dict:
     from services.ai_engine import call_openrouter_raw
     from services.memory import search_corrections
 
-    _now = datetime.now(tz=CHISINAU).strftime("%Y-%m-%d %H:%M (%A)")
+    _today = datetime.now(tz=CHISINAU).strftime("%Y-%m-%d")
+    _weekday = datetime.now(tz=CHISINAU).strftime("%A")
     _corr_block = ""
     try:
         _corrs = await search_corrections(user_id, text, limit=5)
@@ -417,64 +431,70 @@ async def smart_classify(text: str, user_id: int) -> dict:
             )
     except Exception:
         _corr_block = ""
+
     prompt = (
-        "Классифицируй сообщение. Сейчас: " + _now + ".\n"
-        "Ответь СТРОГО одним из вариантов:\n"
-        "SEARCH\n"
-        "EXPENSE | итоговая сумма числом | описание | категория\n"
-        "TRANSLATE\n"
-        "CHAT\n"
-        "REMEMBER | текст факта\n"
-        "CHAT_FACT | категория | факт дословно | уверенность 0-1\n"
-        "NOTE | короткий заголовок (2-4 слова) | полный текст заметки\n"
-        "LIST | заголовок | пункт1; пункт2; пункт3 (список покупок/дел с пунктами через точку с запятой)\n"
-        "OPEN_LIST | номер (открыть/показать конкретный список или заметку по номеру)\n"
-        "DELETE_NOTE | номер (удалить заметку или список по номеру)\n"
-        "RENAME_NOTE | номер | новый заголовок (переименовать заметку/список)\n"
-        "DEL_ITEM | номер | что удалить из списка (удалить пункт из списка)\n"
-        "Для аналитики трат за период: ANALYTICS | число_дней (неделя=7, месяц=30)\n"
-        "Для задачи/напоминания: TASK | YYYY-MM-DD HH:MM | чистый текст без слов-команд\n"
-        "Если время не указано: TASK | - | текст\n"
-        "Примеры:\n"
-        "поставь задачу на 2 часа дня 10 минут выпить воды -> TASK | 2026-05-29 14:10 | выпить воды\n"
-        "напомни завтра в 10 позвонить врачу -> TASK | 2026-05-30 10:00 | позвонить врачу\n"
-        "позвонить маме -> TASK | - | позвонить маме\n"
-        "потратил 18 + 37 рублей на кофе -> EXPENSE | 55 | кофе | кафе\n"
-        "купил хлеб за 89р -> EXPENSE | 89 | хлеб | продукты\n"
-        "запомни что я не ем мясо -> REMEMBER | я не ем мясо\n"
-        "сколько я потратил за неделю -> ANALYTICS | 7\n"
-        "расходы за месяц -> ANALYTICS | 30\n"
-        "CHAT_FACT — если в обычной фразе (без слова запомни) есть устойчивый факт О ПОЛЬЗОВАТЕЛЕ: предпочтение, личные данные, отношения, здоровье, решение. Факт извлекай ДОСЛОВНО близко к словам пользователя, НИЧЕГО не додумывай и не приукрашивай. Категория: предпочтение/личное/отношения/здоровье/решение. Оценивай уверенность ЧЕСТНО: устойчивый полезный факт (ограничение, предпочтение, здоровье, отношения, решение) = высокая 0.8-0.95. Сиюминутное (настроение, сегодняшнее состояние) или абсурд/шутка = верни CHAT, НЕ CHAT_FACT. Если сомневаешься — CHAT.\n"
-        "завтра встречаюсь с братом Игорем -> CHAT_FACT | отношения | у пользователя есть брат Игорь | 0.9\n"
-        "что-то устал сегодня -> CHAT\n"
-        "я не пью бензин -> CHAT\n"
-        "я сегодня в хорошем настроении -> CHAT\n"
-        "я вообще не пью кофе -> CHAT_FACT | предпочтение | не пьёт кофе | 0.85\n"
-        "NOTE — мысль, идея, напоминание-размышление ИЛИ покупка/вещь, которую надо не забыть, БЕЗ конкретного времени и НЕ факт о пользователе. Покупки без цены и без времени (купить лампочки, нужны батарейки) — это NOTE, а НЕ TASK. TASK только если есть конкретное время. Если справка о пользователе (пароль, предпочтение) — REMEMBER/CHAT_FACT. Заголовок — короткая суть (2-4 слова), текст — что пользователь сказал полностью. Если явно назвал тему (про дачу, заметка о работе) — это заголовок.\n"
-        "заметка развить инструмент торговли -> NOTE | инструмент торговли | развить инструмент торговли\n"
-        "идея для проекта добавить тёмную тему -> NOTE | идея для проекта | добавить тёмную тему\n"
-        "сделай заметку про дачу посадить яблони починить забор -> NOTE | дача | посадить яблони, починить забор\n"
-        "надо обдумать стратегию найма -> NOTE | стратегия найма | обдумать стратегию найма\n"
-        "купить лампочки -> NOTE | купить лампочки\n"
-        "нужны батарейки -> NOTE | нужны батарейки\n"
-        "купить молоко завтра в 10 -> TASK | 2026-06-04 10:00 | купить молоко\n"
-        "LIST — несколько вещей/дел ПЕРЕЧИСЛЕНИЕМ в одном сообщении (через запятую/и) ИЛИ явный список. Один предмет — это NOTE, перечисление двух и более — LIST. Заголовок придумай короткий по смыслу.\n"
-        "список покупок: молоко, хлеб, яйца -> LIST | покупки | молоко; хлеб; яйца\n"
-        "список огурцы помидоры лук -> LIST | покупки | огурцы; помидоры; лук\n"
-        "купить молоко хлеб и сыр -> LIST | покупки | молоко; хлеб; сыр\n"
-        "дела на выходные: убраться, позвонить маме, оплатить счета -> LIST | дела на выходные | убраться; позвонить маме; оплатить счета\n"
-        "OPEN_LIST — открыть конкретную запись по её номеру для просмотра содержимого. Примеры: открой/покажи список или заметку с номером.\n"
-        "открой список 10 -> OPEN_LIST | 10\n"
-        "покажи список 3 -> OPEN_LIST | 3\n"
-        "что в списке 5 -> OPEN_LIST | 5\n"
-        "открой заметку 2 -> OPEN_LIST | 2\n"
-        "удали заметку 5 -> DELETE_NOTE | 5\n"
-        "удали список 10 -> DELETE_NOTE | 10\n"
-        "убери запись 3 -> DELETE_NOTE | 3\n"
-        "переименуй заметку 3 в идеи на отпуск -> RENAME_NOTE | 3 | идеи на отпуск\n"
-        "измени заголовок списка 10 на продукты на неделю -> RENAME_NOTE | 10 | продукты на неделю\n"
-        "удали сыр из списка 11 -> DEL_ITEM | 11 | сыр\n"
-        "убери молоко из списка 10 -> DEL_ITEM | 10 | молоко\n"
+        f"Ты — классификатор намерений русскоязычного ассистента. Прочитай сообщение и верни ОДНУ строку: интент и параметры через \" | \".\n"
+        f"Решай по СМЫСЛУ и СТРУКТУРЕ фразы, а не по отдельным словам. Сегодня: {_today} ({_weekday}).\n"
+        "\n"
+        "Правила (читай сверху вниз, бери первое подходящее):\n"
+        "1. ДЕНЬГИ ПОТРАЧЕНЫ (потратил, купил X за N, заплатил) → EXPENSE | сумма | описание | категория. Нет суммы но \"купил <предмет>\" без списка → EXPENSE | 0 | предмет | категория. Категории: продукты, аптека, одежда, бытовая химия, кафе, транспорт, развлечения, прочее — по смыслу, не ясно → прочее.\n"
+        "2. НАМЕРЕНИЕ КУПИТЬ + предметы (нужно купить, купить, надо взять) → LIST | тема | предмет; предмет; ... Неважно какие предметы, структура решает. Тема 1-2 слова по смыслу, не ясна → покупки.\n"
+        "3. ДЕЛО СО СРОКОМ (напомни, не забыть, дата/время) → TASK | YYYY-MM-DD HH:MM | текст (без времени → TASK | - | текст). Несколько дел → несколько строк TASK.\n"
+        f"4. ПРОСМОТР «что у меня / покажи» → QUERY | scope | тема | date_from | date_to.\n"
+        "   scope выбирай СТРОГО по смыслу:\n"
+        "   • tasks — ЛЮБОЕ упоминание задач/дел/планов/напоминаний: «какие задачи», «планы на неделю», «что на сегодня», «дела на завтра», «что запланировано», «мои дела». Слова планы/дела/задачи/напоминания → ВСЕГДА tasks.\n"
+        "   • lists — список покупок, что купить\n"
+        "   • expenses — сколько потратил, траты, расходы\n"
+        "   • notes — заметки\n"
+        "   • all — поиск по конкретной ТЕМЕ-ПРЕДМЕТУ («что у меня про врача», «найди про ремонт»). НЕ используй all для слов планы/дела/задачи.\n"
+        "   Даты ISO. Правила периода для scope=tasks:\n"
+        f"   «на сегодня»/«сегодня» → date_from={_today} date_to={_today}\n"
+        "   «на завтра» → обе даты = завтра\n"
+        f"   «на неделю»/«на этой неделе»/«ближайшую неделю» → date_from={_today} date_to=ближайшее воскресенье\n"
+        "   без периода → date_from и date_to пустые\n"
+        "   тема для tasks — всегда пустая (3-й параметр пусто)\n"
+        f"какие задачи на сегодня → QUERY | tasks | | {_today} | {_today}\n"
+        f"планы на неделю → QUERY | tasks | | {_today} | <ближайшее вс>\n"
+        "какие у меня дела → QUERY | tasks | | | \n"
+        "что запланировано → QUERY | tasks | | | \n"
+        "что у меня про врача → QUERY | all | врача | | \n"
+        "5. ОТМЕТИТЬ КУПЛЕННОЕ (купил/взял/отметь — прошедшее время или команда) → CHECK_ITEM | номер_или_пусто | предмет1; предмет2; предмет3.\n"
+        "   Несколько предметов перечисляй через ; . Номер пустой если не указан.\n"
+        "   СТРОГО ОТЛИЧАЙ от LIST: «купил X, Y» (прошедшее, отметка) → CHECK_ITEM; «нужно купить X, Y» / «надо взять X, Y» (будущее, создание) → LIST.\n"
+        "купил колбасу и сыр → CHECK_ITEM | | колбасу; сыр\n"
+        "взял хлеб, молоко, яйца → CHECK_ITEM | | хлеб; молоко; яйца\n"
+        "отметь масло → CHECK_ITEM | | масло\n"
+        "нужно купить молоко и хлеб → LIST | продукты | молоко; хлеб\n"
+        "6. ПЕРЕНОС ТИПА (перенеси список N в заметки, это не задача а заметка) → CORRECTION | target=note|list|task | seq_num=N_или_пусто.\n"
+        "7. ТРАТА по номеру: удали трату/покупку/расход N → DELETE_EXPENSE | day_seq=N. Измени трату N на M → EDIT_EXPENSE | day_seq=N | new_amount=M. Номер цифрой или словом (вторую=2), синонимы трата/затрата/покупка/расход.\n"
+        "8. ЗАПИСЬ: удали заметку/список N → DELETE_NOTE | N. Переименуй N в X → RENAME_NOTE | N | X. Удали пункт X из списка N → DEL_ITEM | N | X.\n"
+        "   ОТКРЫТЬ список для сессии покупок (открой, начни, буду отмечать, я в магазине) → OPEN_LIST | N. ТОЛЬКО для старта отметки покупок, НЕ для просмотра.\n"
+        "   ПРОСМОТР содержимого записи без старта сессии (покажи, посмотри, что в списке) → OPEN_LIST | N тоже, НО «покажи список N» без контекста покупок → QUERY | lists | | | .\n"
+        "   Номер N — цифра ИЛИ слово: один=1, первый=1, два=2, второй=2, три=3, третий=3, четыре=4, пять=5, шесть=6, семь=7, восемь=8, девять=9, десять=10. Преобразуй в цифру.\n"
+        "открой список 1 → OPEN_LIST | 1\n"
+        "открой список один → OPEN_LIST | 1\n"
+        "открой второй список → OPEN_LIST | 2\n"
+        "начни список три → OPEN_LIST | 3\n"
+        "покажи список 1 → QUERY | lists | | | \n"
+        "что в списке 5 → OPEN_LIST | 5\n"
+        "   ЗАКРЫТЬ активный список покупок ЛЮБОЙ формулировкой (закрой/закрываю/закрываем/заверши/всё купил/покупки сделаны/готово со списком/закрывай) → CLOSE_LIST | сумма_если_есть. Если суммы нет — второй параметр пустой. СТРОГО ОТЛИЧАЙ: «закрыть СПИСОК» = CLOSE_LIST, «отменить ЗАДАЧУ/напоминание» = CANCEL_TASK.\n"
+        "закрой этот список → CLOSE_LIST | \n"
+        "закрываем список → CLOSE_LIST | \n"
+        "закрывай потратил 200 → CLOSE_LIST | 200\n"
+        "всё купил закрывай → CLOSE_LIST | \n"
+        "заверши покупки → CLOSE_LIST | \n"
+        "закрою этот список → CLOSE_LIST | \n"
+        "закрою список → CLOSE_LIST | \n"
+        "буду закрывать → CLOSE_LIST | \n"
+        "завершу покупки → CLOSE_LIST | \n"
+        "9. ЗАДАЧА выполнена (сделал X, выполнил) → MARK_DONE | текст. Отменить задачу (отмени задачу, отмени все) → CANCEL_TASK | all=true|false.\n"
+        "10. ЗАПОМНИ явно (запомни что...) → REMEMBER | факт. Факт в разговоре → CHAT_FACT | категория | факт | уверенность.\n"
+        "11. ПЕРЕВОД (переведи) → TRANSLATE | текст.\n"
+        "12. ВЕБ-ПОИСК (найди в интернете, погугли, погода) → SEARCH | запрос.\n"
+        "13. АНАЛИТИКА (проанализируй траты за месяц) → ANALYTICS | дней.\n"
+        "14. ОСТАЛЬНОЕ → CHAT | текст.\n"
+        "\n"
+        "Различай: EXPENSE (деньги ушли) vs LIST (ещё купить); LIST (купить вещи) vs TASK (создать новое дело) vs QUERY scope=tasks (показать существующие); QUERY scope=tasks (планы/дела/задачи) vs QUERY scope=all (конкретная тема-предмет); OPEN_LIST (старт сессии покупок / просмотр конкретной записи по номеру) vs QUERY|lists (обзор всех списков без номера). Одна строка = одно действие, несколько TASK = несколько строк.\n"
         + _corr_block
         + f"\nСообщение: {text}\n\nОтвет:"
     )
@@ -487,7 +507,11 @@ async def smart_classify(text: str, user_id: int) -> dict:
             max_tokens=400,
         )
         intent = result.strip().upper()
-    except Exception:
+        if not intent:
+            print(f"FALLBACK to regex: {text}")
+            return classify(text)
+    except Exception as _exc:
+        print(f"FALLBACK to regex: {text} (error: {_exc})")
         return classify(text)
 
     if intent.startswith("TASK"):
@@ -523,6 +547,53 @@ async def smart_classify(text: str, user_id: int) -> dict:
         return {"intent": "ANALYTICS", "days": _days}
     if intent == "SEARCH":
         return {"intent": "SEARCH", "query": text}
+    elif intent.startswith("DELETE_EXPENSE"):
+        import re as _re
+        _parts = [pp.strip() for pp in result.strip().split("|")]
+        _seq = None
+        for _p in _parts[1:]:
+            _m = _re.search(r"day_seq\s*=\s*(\d+)", _p)
+            if _m:
+                _seq = int(_m.group(1))
+                break
+        if _seq is None:
+            for _p in _parts[1:]:
+                _m = _re.search(r"\d+", _p)
+                if _m:
+                    _seq = int(_m.group())
+                    break
+        if _seq is not None:
+            return {"intent": "DELETE_EXPENSE", "day_seq": _seq}
+        return classify(text)
+    elif intent.startswith("EDIT_EXPENSE"):
+        import re as _re
+        _parts = [pp.strip() for pp in result.strip().split("|")]
+        _seq = None
+        _new_amt = None
+        for _p in _parts[1:]:
+            if _seq is None:
+                _m = _re.search(r"day_seq\s*=\s*(\d+)", _p)
+                if _m:
+                    _seq = int(_m.group(1))
+                    continue
+            if _new_amt is None:
+                _m = _re.search(r"new_amount\s*=\s*([\d.,]+)", _p)
+                if _m:
+                    _new_amt = float(_m.group(1).replace(",", "."))
+                    continue
+        if _seq is None:
+            _nums = _re.findall(r"\d+", result)
+            if len(_nums) >= 2:
+                _seq = int(_nums[1])
+        if _new_amt is None:
+            _floats = _re.findall(r"[\d]+(?:[.,]\d+)?", result)
+            if len(_floats) >= 2:
+                _new_amt = float(_floats[-1].replace(",", "."))
+        if _seq is not None and _new_amt is not None:
+            return {"intent": "EDIT_EXPENSE", "day_seq": _seq, "new_amount": _new_amt}
+        return classify(text)
+    elif intent == "EXPENSE_LIST" or intent.startswith("EXPENSE_LIST"):
+        return {"intent": "EXPENSE_LIST"}
     elif intent.startswith("EXPENSE"):
         _parts = [p.strip() for p in result.strip().split("|")]
         if len(_parts) >= 2:
@@ -564,6 +635,24 @@ async def smart_classify(text: str, user_id: int) -> dict:
             _m = _re.search(r"\d+", _parts[1])
             if _m:
                 _seq = int(_m.group())
+            else:
+                _ORDINALS_OL = {
+                    "один": 1, "первый": 1, "первую": 1, "первого": 1,
+                    "два": 2, "второй": 2, "вторую": 2, "второго": 2,
+                    "три": 3, "третий": 3, "третью": 3, "третьего": 3,
+                    "четыре": 4, "четвёртый": 4, "четвертый": 4,
+                    "пять": 5, "пятый": 5,
+                    "шесть": 6, "шестой": 6,
+                    "семь": 7, "седьмой": 7,
+                    "восемь": 8, "восьмой": 8,
+                    "девять": 9, "девятый": 9,
+                    "десять": 10, "десятый": 10,
+                }
+                _p1_low = _parts[1].lower()
+                for _w, _n in _ORDINALS_OL.items():
+                    if _w in _p1_low:
+                        _seq = _n
+                        break
         return {"intent": "OPEN_LIST", "seq_num": _seq}
     elif intent.startswith("DELETE_NOTE"):
         _parts = [pp.strip() for pp in result.strip().split("|")]
@@ -607,5 +696,71 @@ async def smart_classify(text: str, user_id: int) -> dict:
         _parts = [pp.strip() for pp in result.strip().split("|")]
         fact_text = _parts[1] if len(_parts) > 1 else text.strip()
         return {"intent": "REMEMBER", "text": fact_text}
+    elif intent.startswith("CORRECTION"):
+        import re as _re
+        _parts = [pp.strip() for pp in result.strip().split("|")]
+        _ctarget = None
+        _cseq = None
+        for _p in _parts[1:]:
+            if _ctarget is None:
+                _m2 = _re.search(r"target\s*=\s*(\w+)", _p)
+                if _m2:
+                    _ctarget = _m2.group(1).lower()
+                    continue
+            if _cseq is None:
+                _m2 = _re.search(r"seq_num\s*=\s*(\d+)", _p)
+                if _m2:
+                    _cseq = int(_m2.group(1))
+        if _ctarget in ("note", "list", "task"):
+            return {"intent": "CORRECTION", "target": _ctarget, "seq_num": _cseq}
+        print(f"FALLBACK to regex: {text}")
+        return classify(text)
+    elif intent.startswith("QUERY"):
+        import re as _re
+        _parts = [pp.strip() for pp in result.strip().split("|")]
+        _scope_raw = _parts[1] if len(_parts) > 1 else ""
+        _scope_m = _re.search(r"scope\s*=\s*(\w+)", _scope_raw, re.IGNORECASE)
+        _scope = _scope_m.group(1).lower() if _scope_m else _scope_raw.lower().strip()
+        _query_text = _parts[2] if len(_parts) > 2 else ""
+        _date_from = (_parts[3] if len(_parts) > 3 else "") or None
+        _date_to = (_parts[4] if len(_parts) > 4 else "") or None
+        return {
+            "intent": "QUERY",
+            "scope": _scope or "all",
+            "query": _query_text,
+            "date_from": _date_from,
+            "date_to": _date_to,
+        }
+    elif intent.startswith("MARK_DONE"):
+        _parts = [pp.strip() for pp in result.strip().split("|")]
+        _done_text = _parts[1] if len(_parts) > 1 else text.strip()
+        return {"intent": "MARK_DONE", "text": _done_text}
+    elif intent.startswith("CANCEL_TASK"):
+        import re as _re
+        _parts = [pp.strip() for pp in result.strip().split("|")]
+        _all_val = _parts[1].lower() if len(_parts) > 1 else ""
+        _is_all = "true" in _all_val or "все" in _all_val
+        return {"intent": "CANCEL_TASK", "all": _is_all}
+    elif intent.startswith("CHECK_ITEM"):
+        import re as _re
+        _parts = [pp.strip() for pp in result.strip().split("|")]
+        _ci_seq = None
+        if len(_parts) > 1:
+            _m = _re.search(r"\d+", _parts[1])
+            if _m:
+                _ci_seq = int(_m.group())
+        # item может содержать несколько предметов через ";"
+        _ci_item = _parts[2] if len(_parts) > 2 else text.strip()
+        return {"intent": "CHECK_ITEM", "seq_num": _ci_seq, "item": _ci_item}
+    elif intent.startswith("CLOSE_LIST"):
+        import re as _re
+        _parts = [p.strip() for p in result.strip().split("|")]
+        _amount = None
+        if len(_parts) > 1 and _parts[1]:
+            _m = _re.search(r"[0-9]+(?:[.,][0-9]+)?", _parts[1])
+            if _m:
+                _amount = float(_m.group(0).replace(",", "."))
+        return {"intent": "CLOSE_LIST", "amount": _amount}
     else:
-        return {"intent": "AI_CHAT", "text": text}
+        print(f"FALLBACK to regex: {text}")
+        return classify(text)

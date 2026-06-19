@@ -264,6 +264,7 @@ async def call_openrouter_raw(
     messages: list[dict[str, str]],
     model: str = "anthropic/claude-haiku-4-5",
     max_tokens: int = 10,
+    timeout: float = 10.0,
 ) -> str:
     """Простой вызов OpenRouter без истории и системного промпта."""
     config = USER_CONFIG.get(user_id)
@@ -273,7 +274,7 @@ async def call_openrouter_raw(
     if not api_key:
         raise ValueError(f"No API key for user_id={user_id}")
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(
             _OPENROUTER_URL,
             headers={
@@ -371,16 +372,28 @@ async def ocr_receipt(user_id: int, image_b64: str) -> dict | None:
             )},
         ],
     }]
-    try:
-        result = await call_openrouter_raw(
-            user_id=user_id,
-            messages=messages,
-            model="google/gemini-2.5-flash",
-            max_tokens=500,
-        )
-    except Exception as e:
-        import logging
-        logging.getLogger(__name__).error("ocr_receipt failed: %s", e)
+    result = None
+    for _attempt in range(2):
+        try:
+            result = await call_openrouter_raw(
+                user_id=user_id,
+                messages=messages,
+                model="google/gemini-2.5-flash",
+                max_tokens=500,
+                timeout=60.0,
+            )
+            break
+        except _NETWORK_ERRORS as e:
+            if _attempt == 0:
+                logger.warning("ocr_receipt network error, retry in 2s: user=%s error=%r", user_id, e)
+                await asyncio.sleep(2)
+            else:
+                logger.error("ocr_receipt failed after retry: user=%s", user_id, exc_info=True)
+                return None
+        except Exception:
+            logger.error("ocr_receipt failed: user=%s", user_id, exc_info=True)
+            return None
+    if not result:
         return None
 
     result = result.strip()

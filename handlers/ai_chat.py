@@ -14,9 +14,16 @@ from config import REDIS_URL, USER_CONFIG
 from services.ai_engine import call_claude, get_mode, translate_text
 from services.memory import ensure_collection, save_memory, save_correction
 from services.task_manager import create_task
-from services.notes import create_note, set_kind, save_last_action, get_last_action, get_list, add_item, get_list_with_counts, get_items, get_by_seq, toggle_item_by_text, delete_by_seq, update_title, delete_item_by_text, smart_search
+from services.notes import create_note, set_kind, save_last_action, get_last_action, get_list, add_item, get_list_with_counts, get_items, get_by_seq, toggle_item_by_text, delete_by_seq, update_title, delete_item_by_text, smart_search, count_archived_lists, purge_archived_lists
 from services.intent_router import classify, smart_classify
 from services.web_search import search_and_verify
+from handlers.query_handler import handle_query
+from handlers.shopping import handle_open_list as _shopping_open_list
+from handlers.shopping import handle_check_item as _shopping_check_item
+from handlers.shopping import handle_close_list_intent as _shopping_close_list
+from handlers.shopping import handle_closing_response as _shopping_closing_resp
+# УСТАРЕЛО: maybe_start_closing заменена на handle_close_list_intent
+# from handlers.shopping import maybe_start_closing as _shopping_maybe_close
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -45,7 +52,7 @@ async def _get_intent(message: Message) -> dict:
     key = (message.from_user.id, message.message_id)
     if key not in _intent_cache:
         _fast = classify(message.text)
-        if _fast["intent"] in ("QUERY_NOTES", "REPORT", "CANCEL_TASK", "CHECK_ITEM", "DELETE_NOTE", "CORRECTION", "MARK_DONE", "SMART_QUERY", "DELETE_EXPENSE", "EDIT_EXPENSE"):
+        if _fast["intent"] in ("REPORT", "CANCEL_TASK", "CHECK_ITEM", "DELETE_NOTE", "CORRECTION", "MARK_DONE", "DELETE_EXPENSE", "EDIT_EXPENSE"):
             _intent_cache[key] = _fast
         else:
             try:
@@ -196,6 +203,36 @@ class SearchModeFilter(Filter):
 #   4-5. Intent-фильтры SEARCH/TRANSLATE → явный интент важнее флага
 #   6-8. Redis-флаги Search/Translate/AiMode → контекст из предыдущего сообщения
 #   9.   IntentFilter("AI_CHAT") → всё остальное
+
+# М2: перехват режима закрытия списка (до всех IntentFilter-ов)
+class _ClosingModeFilter(Filter):
+    async def __call__(self, message: Message) -> bool:
+        if not message.text:
+            return False
+        from services.notes import get_closing_list
+        return await get_closing_list(message.from_user.id) is not None
+
+@router.message(_ClosingModeFilter())
+async def handle_closing_mode_text(message: Message) -> None:
+    user_id = message.from_user.id
+    if user_id not in USER_CONFIG:
+        await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
+        return
+    body = await _shopping_closing_resp(message.text or "", user_id)
+    if body:
+        await _safe_answer(message, body)
+
+@router.message(IntentFilter("CLOSE_LIST"))
+async def handle_close_list_trigger(message: Message, intent_data: dict) -> None:
+    user_id = message.from_user.id
+    if user_id not in USER_CONFIG:
+        await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
+        return
+    amount = intent_data.get("amount")
+    body = await _shopping_close_list(amount, user_id)
+    if body:
+        await _safe_answer(message, body)
+
 
 # 1. "🧠 Спросить ассистента" → флаг ai_mode (TTL 10 мин)
 @router.message(F.text == "🧠 Спросить ассистента")
@@ -367,27 +404,33 @@ async def handle_fact_callback(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
-@router.message(F.text.lower().in_({"мои заметки", "заметки", "все заметки", "покажи заметки"}))
+def _fmt_notes_list(rows: list[dict]) -> str:
+    """Форматирует список записей в виде №N [тип] заголовок (N пунктов)."""
+    if not rows:
+        return "Записей нет."
+    def _pp(n: int) -> str:
+        if 11 <= n % 100 <= 14:
+            return "пунктов"
+        r = n % 10
+        return "пункт" if r == 1 else "пункта" if 2 <= r <= 4 else "пунктов"
+    lines = ["📓 <b>Мои записи:</b>"]
+    for r in rows:
+        kind_label = "список" if r["kind"] == "list" else "заметка"
+        count_str = f" ({r['count']} {_pp(r['count'])})" if r["kind"] == "list" and r["count"] > 0 else ""
+        lines.append(f"№{r['seq_num']} [{kind_label}] {r['title']}{count_str}")
+    return "\n".join(lines)
+
+
+@router.message(F.text.lower().in_({"мои заметки", "заметки", "все заметки", "покажи заметки",
+                                     "мои списки", "все списки", "покажи списки", "мои записи",
+                                     "покажи записи", "покажи всё", "покажи все"}))
 async def handle_notes_list(message: Message) -> None:
     user_id = message.from_user.id
     if user_id not in USER_CONFIG:
         await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
         return
     rows = await get_list_with_counts(user_id)
-    if not rows:
-        await _safe_answer(message, "📝 Заметок пока нет.")
-        return
-    lines = []
-    for r in rows:
-        if r["kind"] == "list":
-            _prev = ", ".join(r["preview"])
-            if r["count"] > 3:
-                _prev += "…"
-            _prev = _prev or "пусто"
-            lines.append(f"📋 {r['seq_num']}. {_prev} · {r['date']} ({r['count']})")
-        else:
-            lines.append(f"📝 {r['seq_num']}. {r['title']}")
-    await _safe_answer(message, "<b>Твои записи:</b>\n" + "\n".join(lines))
+    await _safe_answer(message, _fmt_notes_list(rows), parse_mode="HTML")
 
 
 @router.message(IntentFilter("QUERY_NOTES"))
@@ -397,20 +440,17 @@ async def handle_query_notes(message: Message, intent_data: dict[str, Any]) -> N
         await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
         return
     rows = await get_list_with_counts(user_id)
-    if not rows:
-        await _safe_answer(message, "📝 Заметок пока нет.")
+    await _safe_answer(message, _fmt_notes_list(rows), parse_mode="HTML")
+
+
+@router.message(IntentFilter("QUERY"))
+async def handle_query_intent(message: Message, intent_data: dict[str, Any]) -> None:
+    user_id = message.from_user.id
+    if user_id not in USER_CONFIG:
+        await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
         return
-    lines = []
-    for r in rows:
-        if r["kind"] == "list":
-            _prev = ", ".join(r["preview"])
-            if r["count"] > 3:
-                _prev += "…"
-            _prev = _prev or "пусто"
-            lines.append(f"📋 {r['seq_num']}. {_prev} · {r['date']} ({r['count']})")
-        else:
-            lines.append(f"📝 {r['seq_num']}. {r['title']}")
-    await _safe_answer(message, "<b>Твои записи:</b>\n" + "\n".join(lines))
+    body = await handle_query(intent_data, user_id)
+    await _safe_answer(message, body, parse_mode="HTML")
 
 
 @router.message(IntentFilter("NOTE"))
@@ -451,24 +491,8 @@ async def handle_open_list(message: Message, intent_data: dict[str, Any]) -> Non
     if user_id not in USER_CONFIG:
         await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
         return
-    seq = intent_data.get("seq_num")
-    if seq is None:
-        await _safe_answer(message, "Укажи номер записи, например: список 10")
-        return
-    note = await get_by_seq(user_id, seq)
-    if note is None:
-        await _safe_answer(message, f"Запись {seq} не найдена.")
-        return
-    if note.kind == "list":
-        items = await get_items(user_id, seq)
-        if not items:
-            body = f"📋 <b>{note.title}</b> (№{seq}) — пусто"
-        else:
-            lines = [f"{'☑' if it.checked else '☐'} {i+1}. {it.text}" for i, it in enumerate(items)]
-            body = f"📋 <b>{note.title}</b> (№{seq}):\n" + "\n".join(lines)
-    else:
-        body = f"📝 <b>Заметка {seq}: {note.title}</b>\n{note.text}"
-    await _safe_answer(message, body)
+    body = await _shopping_open_list(intent_data, user_id)
+    await _safe_answer(message, body, parse_mode="HTML")
 
 
 @router.message(IntentFilter("CHECK_ITEM"))
@@ -477,16 +501,11 @@ async def handle_check_item(message: Message, intent_data: dict[str, Any]) -> No
     if user_id not in USER_CONFIG:
         await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
         return
-    seq = intent_data.get("seq_num")
-    word = intent_data.get("item")
-    if seq is None or not word:
-        await _safe_answer(message, "Уточни: отметь <что> в списке <номер>")
-        return
-    ok, txt = await toggle_item_by_text(user_id, seq, word)
-    if ok:
-        await _safe_answer(message, f"☑ Отмечено: {txt}")
+    body = await _shopping_check_item(intent_data, user_id, message.text or "")
+    if body is not None:
+        await _safe_answer(message, body)
     else:
-        await _safe_answer(message, f"Не нашёл «{word}» в списке {seq}")
+        await _safe_answer(message, "Уточни: отметь <что> в списке <номер>")
 
 
 @router.message(IntentFilter("DELETE_NOTE"))
@@ -510,10 +529,23 @@ async def handle_delete_expense(message: Message, intent_data: dict[str, Any]) -
     if user_id not in USER_CONFIG:
         await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
         return
-    from services.finance import find_expenses_today, delete_expense, get_daily_total
-    amount = intent_data.get("amount", 0)
+    from services.finance import find_expenses_today, delete_expense, delete_expense_by_seq, get_daily_total
+    day_seq = intent_data.get("day_seq")
+    amount  = intent_data.get("amount")
+    if day_seq is not None:
+        ok, desc = await delete_expense_by_seq(user_id, day_seq)
+        if not ok:
+            await _safe_answer(message, f"Трата №{day_seq} не найдена за сегодня.")
+            return
+        daily = await get_daily_total(user_id)
+        text = f"🗑 Трата №{day_seq} удалена"
+        if desc:
+            text += f": {desc}"
+        text += f"\nСегодня потрачено: {daily['total']:.0f} руб."
+        await _safe_answer(message, text)
+        return
     if not amount or amount <= 0:
-        await _safe_answer(message, "⚠️ Не смог распознать сумму.")
+        await _safe_answer(message, "⚠️ Не смог распознать сумму или номер.")
         return
     found = await find_expenses_today(user_id, amount)
     if not found:
@@ -539,11 +571,26 @@ async def handle_edit_expense(message: Message, intent_data: dict[str, Any]) -> 
     if user_id not in USER_CONFIG:
         await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
         return
-    from services.finance import find_expenses_today, update_expense, get_daily_total
-    old_amount = intent_data.get("old_amount", 0)
+    from services.finance import find_expenses_today, update_expense, edit_expense_by_seq, get_daily_total
+    day_seq   = intent_data.get("day_seq")
+    old_amount = intent_data.get("old_amount")
     new_amount = intent_data.get("new_amount", 0)
-    if not old_amount or not new_amount or new_amount <= 0:
-        await _safe_answer(message, "⚠️ Не смог распознать суммы.")
+    if not new_amount or new_amount <= 0:
+        await _safe_answer(message, "⚠️ Не смог распознать новую сумму.")
+        return
+    if day_seq is not None:
+        ok, old_amt = await edit_expense_by_seq(user_id, day_seq, new_amount)
+        if not ok:
+            await _safe_answer(message, f"Трата №{day_seq} не найдена за сегодня.")
+            return
+        daily = await get_daily_total(user_id)
+        old_str = f"{old_amt:.0f}" if old_amt is not None else "?"
+        text = f"✏️ Трата №{day_seq}: было {old_str} руб → стало {new_amount:.0f} руб."
+        text += f"\nСегодня потрачено: {daily['total']:.0f} руб."
+        await _safe_answer(message, text)
+        return
+    if not old_amount:
+        await _safe_answer(message, "⚠️ Не смог распознать трату для изменения.")
         return
     found = await find_expenses_today(user_id, old_amount)
     if not found:
@@ -561,6 +608,28 @@ async def handle_edit_expense(message: Message, intent_data: dict[str, Any]) -> 
         text += f" — {e.description}"
     text += f"\nСегодня потрачено: {daily['total']:.0f} руб."
     await _safe_answer(message, text)
+
+
+@router.message(IntentFilter("EXPENSE_LIST"))
+async def handle_expense_list(message: Message, intent_data: dict[str, Any]) -> None:
+    user_id = message.from_user.id
+    if user_id not in USER_CONFIG:
+        await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
+        return
+    from services.finance import list_today_expenses, get_daily_total
+    expenses = await list_today_expenses(user_id)
+    if not expenses:
+        await _safe_answer(message, "Сегодня трат нет.")
+        return
+    daily = await get_daily_total(user_id)
+    lines = ["💰 Траты сегодня:"]
+    for e in expenses:
+        seq = f"№{e['day_seq']}" if e['day_seq'] else "№?"
+        cat = f" 📂 {e['category']}" if e['category'] else ""
+        desc = f" · {e['description']}" if e['description'] else ""
+        lines.append(f"{seq} · {e['amount']:.0f} руб{desc}{cat}")
+    lines.append(f"Итого: {daily['total']:.0f} руб.")
+    await _safe_answer(message, "\n".join(lines))
 
 
 @router.message(IntentFilter("RENAME_NOTE"))
@@ -676,54 +745,126 @@ async def handle_correction(message: Message, intent_data: dict[str, Any]) -> No
         await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
         return
     target = intent_data.get("target")
-    la = await get_last_action(user_id)
-    if not la:
-        await _safe_answer(message, "Не помню последнюю запись — нечего поправлять.")
-        return
-    old_kind = la.get("kind")
-    ref = la.get("ref")
-    text = la.get("text") or ""
+    seq_num_explicit = intent_data.get("seq_num")
+
+    if seq_num_explicit is not None:
+        _note = await get_by_seq(user_id, seq_num_explicit)
+        if _note is None:
+            await _safe_answer(message, f"Запись №{seq_num_explicit} не найдена.")
+            return
+        ref = seq_num_explicit
+        old_kind = _note.kind
+        text = _note.title or ""
+    else:
+        la = await get_last_action(user_id)
+        if not la:
+            await _safe_answer(message, "Не помню последнюю запись — нечего поправлять.")
+            return
+        old_kind = la.get("kind")
+        ref = la.get("ref")
+        text = la.get("text") or ""
+
     _intent_map = {"note": "NOTE", "list": "LIST", "task": "TASK"}
     wrong_intent = _intent_map.get(old_kind, old_kind.upper() if old_kind else "?")
-    right_intent = {"note": "NOTE", "list": "LIST", "task": "TASK"}.get(target, target.upper())
+    right_intent = {"note": "NOTE", "list": "LIST", "task": "TASK"}.get(target, target.upper() if target else "?")
     if old_kind == target:
         _lbl = {"note": "заметка", "list": "список", "task": "задача"}.get(target, target)
         await _safe_answer(message, f"Это уже {_lbl} — переносить некуда.")
         return
 
-    moved = False
     if old_kind in ("note", "list") and target in ("note", "list"):
         moved = await set_kind(user_id, ref, target)
-    elif old_kind in ("note", "list") and target == "task":
-        from services.notes import get_by_seq, delete_by_seq as _del
-        note = await get_by_seq(user_id, ref)
-        src = note.text if note else text
-        task = await create_task(user_id=user_id, text=src or text)
-        if note:
-            await _del(user_id, ref)
         if text:
             await save_correction(user_id, text, wrong_intent, right_intent)
-        await _safe_answer(message, f"✏️ Перенёс в задачи (№{task.id}). Запомнил.")
+        if moved:
+            _src_lbl = "Список" if old_kind == "list" else "Заметка"
+            _dst_lbl = "заметки" if target == "note" else "список"
+            await _safe_answer(message, f"🔄 {_src_lbl} №{ref} перенесён в {_dst_lbl}.")
+        else:
+            await _safe_answer(message, f"Запись №{ref} не найдена.")
+        return
+    elif old_kind in ("note", "list") and target == "task":
+        note = await get_by_seq(user_id, ref)
+        src_text = note.text if note else text
+        task = await create_task(user_id=user_id, text=src_text or text)
+        if note:
+            await delete_by_seq(user_id, ref)
+        if text:
+            await save_correction(user_id, text, wrong_intent, right_intent)
+        await _safe_answer(message, f"🔄 Запись №{ref} перенесена в задачи (№{task.id}).")
         return
     elif old_kind == "task" and target in ("note", "list"):
         from services.task_manager import delete_task_by_id
-        from services.notes import create_note
         new_note = await create_note(user_id, text, kind=target)
         await delete_task_by_id(user_id, ref)
         if text:
             await save_correction(user_id, text, wrong_intent, right_intent)
         _label = "заметку" if target == "note" else "список"
-        await _safe_answer(message, f"✏️ Перенёс в {_label} №{new_note.seq_num}. Запомнил.")
+        await _safe_answer(message, f"🔄 Задача перенесена в {_label} №{new_note.seq_num}.")
         return
 
     if text:
         await save_correction(user_id, text, wrong_intent, right_intent)
+    await _safe_answer(message, "Запомнил поправку на будущее.")
 
-    if moved:
-        _label = "заметку" if target == "note" else "список"
-        await _safe_answer(message, f"✏️ Перенёс в {_label} №{ref}. Запомнил.")
+
+# ─── Очистка архивных списков ─────────────────────────────────────────────────
+
+_PURGE_TRIGGERS = (
+    "удали закрытые списки", "очисти архив", "удалить закрытые списки",
+    "удали архивные списки", "очистить архив", "удали закрытые",
+)
+
+class _PurgeArchiveFilter(Filter):
+    async def __call__(self, message: Message) -> bool:
+        if not message.text:
+            return False
+        lower = message.text.lower()
+        return any(t in lower for t in _PURGE_TRIGGERS)
+
+@router.message(_PurgeArchiveFilter())
+async def handle_purge_archive_request(message: Message) -> None:
+    user_id = message.from_user.id
+    if user_id not in USER_CONFIG:
+        await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
+        return
+    count = await count_archived_lists(user_id)
+    if count == 0:
+        await _safe_answer(message, "Закрытых списков нет.")
+        return
+    async with _redis() as r:
+        await r.set(f"purge_confirm:{user_id}", "1", ex=60)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Да, удалить", callback_data=f"purge_archive:yes:{user_id}"),
+        InlineKeyboardButton(text="❌ Отмена", callback_data=f"purge_archive:no:{user_id}"),
+    ]])
+    noun = "список" if count == 1 else ("списка" if 2 <= count <= 4 else "списков")
+    await _safe_answer(message, f"Удалить {count} закрытых {noun}? Это нельзя отменить.", reply_markup=kb)
+
+
+@router.callback_query(lambda c: c.data and c.data.startswith("purge_archive:"))
+async def handle_purge_archive_callback(callback: CallbackQuery) -> None:
+    parts = callback.data.split(":")
+    if len(parts) != 3:
+        await callback.answer()
+        return
+    _, action, owner_id = parts
+    if str(callback.from_user.id) != owner_id:
+        await callback.answer("Это не твоя кнопка.", show_alert=True)
+        return
+    user_id = callback.from_user.id
+    async with _redis() as r:
+        await r.delete(f"purge_confirm:{user_id}")
+    if action == "yes":
+        deleted = await purge_archived_lists(user_id)
+        text = f"🗑 Удалено {deleted} закрытых списков."
     else:
-        await _safe_answer(message, "Запомнил поправку на будущее.")
+        text = "Отмена. Закрытые списки сохранены."
+    try:
+        await callback.message.edit_text(text)
+    except Exception:
+        pass
+    await callback.answer()
 
 
 @router.message(IntentFilter("AI_CHAT"))

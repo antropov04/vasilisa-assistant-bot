@@ -1,10 +1,17 @@
 from datetime import date, datetime
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, delete as sa_delete
 
+CHISINAU = ZoneInfo("Europe/Chisinau")
+
 from db.database import AsyncSessionLocal
 from db.models import Expense
+
+
+def _today_chisinau() -> date:
+    return datetime.now(tz=CHISINAU).date()
 
 
 async def add_expense(
@@ -13,14 +20,25 @@ async def add_expense(
     description: Optional[str] = None,
     category: Optional[str] = None,
 ) -> Expense:
-    """Сохраняет расход в таблицу expenses. Возвращает созданный объект."""
+    """Сохраняет расход в таблицу expenses. Возвращает созданный объект с day_seq."""
+    today = _today_chisinau()
     async with AsyncSessionLocal() as session:
+        res = await session.execute(
+            select(func.coalesce(func.max(Expense.day_seq), 0)).where(
+                Expense.user_id == user_id,
+                Expense.expense_date == today,
+            )
+        )
+        next_seq = (res.scalar() or 0) + 1
+        now_chisinau = datetime.now(tz=CHISINAU)
         expense = Expense(
             user_id=user_id,
             amount=amount,
             description=description,
             category=category,
-            created_at=datetime.now(),
+            created_at=now_chisinau.replace(tzinfo=None),
+            expense_date=today,
+            day_seq=next_seq,
         )
         session.add(expense)
         await session.commit()
@@ -33,16 +51,12 @@ async def get_daily_total(
     target_date: Optional[date] = None,
 ) -> dict:
     """
-    Сумма расходов за день.
+    Сумма расходов за день (по expense_date).
 
     Возвращает {"total": 150.0, "count": 3, "date": "27.05.2026"}.
-    Если target_date не передан — берёт сегодня.
     """
     if target_date is None:
-        target_date = date.today()
-
-    day_start = datetime(target_date.year, target_date.month, target_date.day, 0, 0, 0)
-    day_end   = datetime(target_date.year, target_date.month, target_date.day, 23, 59, 59)
+        target_date = _today_chisinau()
 
     async with AsyncSessionLocal() as session:
         result = await session.execute(
@@ -51,8 +65,7 @@ async def get_daily_total(
                 func.count(Expense.id).label("count"),
             ).where(
                 Expense.user_id == user_id,
-                Expense.created_at >= day_start,
-                Expense.created_at <= day_end,
+                Expense.expense_date == target_date,
             )
         )
         row = result.one()
@@ -69,18 +82,14 @@ async def get_daily_breakdown(
 ) -> list[Expense]:
     """Список всех расходов за день, отсортированных по времени."""
     if target_date is None:
-        target_date = date.today()
-
-    day_start = datetime(target_date.year, target_date.month, target_date.day, 0, 0, 0)
-    day_end   = datetime(target_date.year, target_date.month, target_date.day, 23, 59, 59)
+        target_date = _today_chisinau()
 
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             select(Expense)
             .where(
                 Expense.user_id == user_id,
-                Expense.created_at >= day_start,
-                Expense.created_at <= day_end,
+                Expense.expense_date == target_date,
             )
             .order_by(Expense.created_at.asc())
         )
@@ -90,18 +99,18 @@ async def get_daily_breakdown(
 async def get_period_analytics(user_id: int, days: int = 7) -> dict:
     """Аналитика трат за период: сумма, топ-категории, сравнение с прошлым периодом."""
     from datetime import timedelta
-    now = datetime.now()
+    today = _today_chisinau()
     if days == 0:
-        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        start_date = today
     else:
-        start = now - timedelta(days=days)
-    prev_start = now - timedelta(days=days * 2)
+        start_date = today - timedelta(days=days)
+    prev_start_date = today - timedelta(days=days * 2)
 
     async with AsyncSessionLocal() as session:
         cur = await session.execute(
             select(func.coalesce(func.sum(Expense.amount), 0.0)).where(
                 Expense.user_id == user_id,
-                Expense.created_at >= start,
+                Expense.expense_date >= start_date,
             )
         )
         cur_total = float(cur.scalar() or 0.0)
@@ -109,8 +118,8 @@ async def get_period_analytics(user_id: int, days: int = 7) -> dict:
         prev = await session.execute(
             select(func.coalesce(func.sum(Expense.amount), 0.0)).where(
                 Expense.user_id == user_id,
-                Expense.created_at >= prev_start,
-                Expense.created_at < start,
+                Expense.expense_date >= prev_start_date,
+                Expense.expense_date < start_date,
             )
         )
         prev_total = float(prev.scalar() or 0.0)
@@ -122,7 +131,7 @@ async def get_period_analytics(user_id: int, days: int = 7) -> dict:
                 func.sum(Expense.amount).label("sum"),
             ).where(
                 Expense.user_id == user_id,
-                Expense.created_at >= start,
+                Expense.expense_date >= start_date,
             ).group_by(_coalesce_cat).order_by(func.sum(Expense.amount).desc())
         )
         categories = [{"category": r.cat, "sum": float(r.sum)} for r in cats]
@@ -141,25 +150,92 @@ async def get_period_analytics(user_id: int, days: int = 7) -> dict:
     }
 
 
+async def list_today_expenses(user_id: int) -> list[dict]:
+    """Список трат за сегодня (Chisinau), отсортированных по day_seq."""
+    today = _today_chisinau()
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(Expense)
+            .where(
+                Expense.user_id == user_id,
+                Expense.expense_date == today,
+            )
+            .order_by(Expense.day_seq.asc())
+        )
+        rows = result.scalars().all()
+    return [
+        {
+            "day_seq":     e.day_seq,
+            "amount":      e.amount,
+            "description": e.description,
+            "category":    e.category,
+        }
+        for e in rows
+    ]
+
+
 async def find_expenses_today(user_id: int, amount: float) -> list[Expense]:
-    """Ищет расходы за сегодня по сумме. Возвращает список (может быть несколько)."""
-    today = date.today()
-    day_start = datetime(today.year, today.month, today.day, 0, 0, 0)
-    day_end   = datetime(today.year, today.month, today.day, 23, 59, 59)
+    """Ищет расходы за сегодня по сумме."""
+    today = _today_chisinau()
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             select(Expense).where(
                 Expense.user_id == user_id,
                 Expense.amount == amount,
-                Expense.created_at >= day_start,
-                Expense.created_at <= day_end,
+                Expense.expense_date == today,
             ).order_by(Expense.created_at.desc())
         )
         return list(result.scalars().all())
 
 
+async def edit_expense_by_seq(
+    user_id: int, day_seq: int, new_amount: float
+) -> "tuple[bool, float | None]":
+    """Ищет трату по day_seq за сегодня (Chisinau), меняет amount."""
+    today = _today_chisinau()
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(Expense).where(
+                Expense.user_id == user_id,
+                Expense.day_seq == day_seq,
+                Expense.expense_date == today,
+            )
+        )
+        exp = result.scalar_one_or_none()
+        if not exp:
+            return (False, None)
+        old_amount = exp.amount
+        exp.amount = new_amount
+        await session.commit()
+        return (True, old_amount)
+
+
+async def delete_expense_by_seq(
+    user_id: int, day_seq: int
+) -> "tuple[bool, str | None]":
+    """Удаляет трату по day_seq за сегодня (Chisinau)."""
+    today = _today_chisinau()
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(Expense).where(
+                Expense.user_id == user_id,
+                Expense.day_seq == day_seq,
+                Expense.expense_date == today,
+            )
+        )
+        exp = result.scalar_one_or_none()
+        if not exp:
+            return (False, None)
+        desc = exp.description
+        await session.execute(
+            sa_delete(Expense).where(Expense.id == exp.id)
+        )
+        await session.commit()
+        return (True, desc)
+
+
 async def delete_expense(user_id: int, expense_id: int) -> bool:
-    """Удаляет расход по id (с проверкой user_id). True если удалён."""
+    """Удаляет расход по id (с проверкой user_id)."""
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             sa_delete(Expense).where(Expense.id == expense_id, Expense.user_id == user_id)
@@ -169,7 +245,7 @@ async def delete_expense(user_id: int, expense_id: int) -> bool:
 
 
 async def update_expense(user_id: int, expense_id: int, new_amount: float) -> bool:
-    """Меняет сумму расхода по id (с проверкой user_id). True если изменён."""
+    """Меняет сумму расхода по id (с проверкой user_id)."""
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             select(Expense).where(Expense.id == expense_id, Expense.user_id == user_id)

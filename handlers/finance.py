@@ -8,6 +8,8 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from services.finance import get_period_analytics, add_expense, get_daily_breakdown, get_daily_total
 from services.intent_router import classify
+from handlers.shopping import handle_expense_with_list_ctx
+from handlers.shopping import handle_closing_response as _shopping_closing_resp
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -39,7 +41,21 @@ async def handle_add_expense(message: Message, intent_data: dict[str, Any]) -> N
     amount      = intent_data.get("amount")
     description = intent_data.get("description")
 
-    if amount is None or amount <= 0:
+    # М2: если в режиме закрытия — сумма это итог чека для списка
+    _close_body = await _shopping_closing_resp(
+        message.text or "", user_id, hint_amount=intent_data.get("amount")
+    )
+    if _close_body is not None:
+        await message.answer(_close_body)
+        return
+
+    # Если активный список открыт — пробуем отметить пункты вместо записи траты
+    list_body = await handle_expense_with_list_ctx(intent_data, user_id)
+    if list_body is not None:
+        await message.answer(list_body)
+        return
+
+    if amount is None:
         await message.answer("Не могу распознать сумму. Попробуй: «потратил 150 рублей на кофе»")
         return
 
@@ -51,10 +67,15 @@ async def handle_add_expense(message: Message, intent_data: dict[str, Any]) -> N
     )
     daily = await get_daily_total(user_id)
 
+    from zoneinfo import ZoneInfo as _ZI
+    from datetime import datetime as _dt
+    _today_str = _dt.now(tz=_ZI("Europe/Chisinau")).strftime("%d.%m")
+    seq_str = f" №{expense.day_seq} · {_today_str}:" if expense.day_seq else ""
     desc_str = f" — {expense.description}" if expense.description else ""
     cat_str = f"\n📂 {expense.category}" if expense.category else ""
+    hint = "\n(сумму уточни позже)" if expense.amount == 0 else ""
     await message.answer(
-        f"💰 Записал: {expense.amount:.0f} руб.{desc_str}{cat_str}\n"
+        f"💰 Записал{seq_str} {expense.amount:.0f} руб.{desc_str}{cat_str}{hint}\n"
         f"Сегодня потрачено: {daily['total']:.0f} руб."
     )
     logger.info(

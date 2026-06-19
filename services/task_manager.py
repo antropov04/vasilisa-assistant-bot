@@ -196,3 +196,30 @@ async def delete_all_tasks(user_id: int) -> int:
         )
         await session.commit()
         return len(result.fetchall())
+
+
+async def list_tasks_in_range(
+    user_id: int,
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> list[Task]:
+    """
+    Возвращает задачи пользователя (статус new/overdue) с фильтрацией по remind_at.
+    date_from / date_to — ISO-строки 'YYYY-MM-DD' в Chisinau-локали.
+    Если обе None — возвращает все активные (new+overdue), сортировка по remind_at asc.
+    """
+    from datetime import datetime, timedelta
+    async with AsyncSessionLocal() as session:
+        q = select(Task).where(
+            Task.user_id == user_id,
+            Task.status.in_(["new", "overdue"]),
+        )
+        if date_from:
+            df_naive = datetime.strptime(date_from, "%Y-%m-%d").replace(hour=0, minute=0, second=0)
+            q = q.where(Task.remind_at >= df_naive)
+        if date_to:
+            dt_naive = datetime.strptime(date_to, "%Y-%m-%d").replace(hour=23, minute=59, second=59)
+            q = q.where(Task.remind_at <= dt_naive)
+        q = q.order_by(Task.remind_at.asc().nullslast(), Task.created_at.asc())
+        result = await session.execute(q)
+        return list(result.scalars().all())

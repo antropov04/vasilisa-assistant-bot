@@ -16,6 +16,14 @@ from services.task_manager import create_task, get_tasks
 from services.notes import create_note, save_last_action, set_kind, get_last_action, get_list, add_item, get_list_with_counts, get_items, get_by_seq, toggle_item_by_text, delete_by_seq, update_title, delete_item_by_text
 from services.web_search import search_and_verify
 from services.memory import save_correction
+from handlers.query_handler import handle_query
+from handlers.shopping import handle_open_list as _shopping_open_list
+from handlers.shopping import handle_check_item as _shopping_check_item
+from handlers.shopping import handle_expense_with_list_ctx as _shopping_expense_ctx
+from handlers.shopping import handle_close_list_intent as _shopping_close_list
+from handlers.shopping import handle_closing_response as _shopping_closing_resp
+# УСТАРЕЛО: maybe_start_closing заменена на handle_close_list_intent
+# from handlers.shopping import maybe_start_closing as _shopping_maybe_close
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -117,21 +125,32 @@ async def _route_intent(
             body = "✅ Задача записана"
 
     elif intent == "EXPENSE":
-        from services.finance import add_expense, get_daily_total
-        amount      = intent_data.get("amount", 0)
-        description = intent_data.get("description")
-        if not amount or amount <= 0:
-            body = "⚠️ Не смог распознать сумму. Попробуй ещё раз."
+        # Если открыт активный список — пробуем отметить пункты вместо записи траты
+        _list_body = await _shopping_expense_ctx(intent_data, user_id)
+        if _list_body is not None:
+            body = _list_body
         else:
-            from services.intent_router import _guess_category
-            expense = await add_expense(user_id=user_id, amount=amount, description=description, category=_guess_category(description))
-            daily   = await get_daily_total(user_id)
-            body = f"💰 Записал: {expense.amount:.0f} руб."
-            if expense.description:
-                body += f" — {expense.description}"
-            if expense.category:
-                body += f"\n📂 {expense.category}"
-            body += f"\nСегодня потрачено: {daily['total']:.0f} руб."
+            from services.finance import add_expense, get_daily_total
+            amount      = intent_data.get("amount", 0)
+            description = intent_data.get("description")
+            if amount is None:
+                body = "⚠️ Не смог распознать сумму. Попробуй ещё раз."
+            else:
+                from services.intent_router import _guess_category
+                expense = await add_expense(user_id=user_id, amount=amount, description=description, category=_guess_category(description))
+                daily   = await get_daily_total(user_id)
+                from zoneinfo import ZoneInfo as _ZI
+                from datetime import datetime as _dt2
+                _today_str = _dt2.now(tz=_ZI("Europe/Chisinau")).strftime("%d.%m")
+                _seq_str = f" №{expense.day_seq} · {_today_str}:" if expense.day_seq else ""
+                body = f"💰 Записал{_seq_str} {expense.amount:.0f} руб."
+                if expense.description:
+                    body += f" — {expense.description}"
+                if expense.category:
+                    body += f"\n📂 {expense.category}"
+                if expense.amount == 0:
+                    body += "\n(сумму уточни позже)"
+                body += f"\nСегодня потрачено: {daily['total']:.0f} руб."
 
     elif intent == "SEARCH":
         query = intent_data.get("query") or transcript
@@ -146,22 +165,13 @@ async def _route_intent(
         tasks = await get_tasks(user_id)
         body  = _format_task_list(tasks)
 
+    elif intent == "QUERY":
+        body = await handle_query(intent_data, user_id)
+
     elif intent == "QUERY_NOTES":
+        from handlers.ai_chat import _fmt_notes_list
         rows = await get_list_with_counts(user_id)
-        if not rows:
-            body = "📝 Заметок пока нет."
-        else:
-            _ls = []
-            for r in rows:
-                if r["kind"] == "list":
-                    _prev = ", ".join(r["preview"])
-                    if r["count"] > 3:
-                        _prev += "…"
-                    _prev = _prev or "пусто"
-                    _ls.append(f"📋 {r['seq_num']}. {_prev} · {r['date']} ({r['count']})")
-                else:
-                    _ls.append(f"📝 {r['seq_num']}. {r['title']}")
-            body = "Твои записи:\n" + "\n".join(_ls)
+        body = _fmt_notes_list(rows)
 
     elif intent == "NOTE":
         _title = intent_data.get("title") or (intent_data.get("text") or transcript)
@@ -183,31 +193,11 @@ async def _route_intent(
             body = f"📋 Список {note.seq_num} «{note.title}» создан (пустой)"
 
     elif intent == "OPEN_LIST":
-        seq = intent_data.get("seq_num")
-        if seq is None:
-            body = "Укажи номер записи, например: список 10"
-        else:
-            note = await get_by_seq(user_id, seq)
-            if note is None:
-                body = f"Запись {seq} не найдена."
-            elif note.kind == "list":
-                items = await get_items(user_id, seq)
-                if not items:
-                    body = f"📋 {note.title} (№{seq}) — пусто"
-                else:
-                    _ls = [f"{'☑' if it.checked else '☐'} {i+1}. {it.text}" for i, it in enumerate(items)]
-                    body = f"📋 {note.title} (№{seq}):\n" + "\n".join(_ls)
-            else:
-                body = f"📝 Заметка {seq}: {note.title}\n{note.text}"
+        body = await _shopping_open_list(intent_data, user_id)
 
     elif intent == "CHECK_ITEM":
-        seq = intent_data.get("seq_num")
-        word = intent_data.get("item")
-        if seq is None or not word:
-            body = "Уточни: отметь <что> в списке <номер>"
-        else:
-            ok, txt = await toggle_item_by_text(user_id, seq, word)
-            body = f"☑ Отмечено: {txt}" if ok else f"Не нашёл «{word}» в списке {seq}"
+        _check_body = await _shopping_check_item(intent_data, user_id, transcript)
+        body = _check_body if _check_body is not None else "Уточни: отметь <что> в списке <номер>"
 
     elif intent == "DELETE_NOTE":
         seq = intent_data.get("seq_num")
@@ -258,31 +248,51 @@ async def _route_intent(
             body = "\n".join(_lines)
     elif intent == "CORRECTION":
         target = intent_data.get("target")
-        la = await get_last_action(user_id)
-        if not la:
-            body = "Не помню последнюю запись — нечего поправлять."
+        seq_num_explicit = intent_data.get("seq_num")
+        _corr_ok = True
+        if seq_num_explicit is not None:
+            _note = await get_by_seq(user_id, seq_num_explicit)
+            if _note is None:
+                body = f"Запись №{seq_num_explicit} не найдена."
+                _corr_ok = False
+            else:
+                ref = seq_num_explicit
+                old_kind = _note.kind
+                la_text = _note.title or ""
         else:
-            old_kind = la.get("kind")
-            ref = la.get("ref")
-            la_text = la.get("text") or ""
+            la = await get_last_action(user_id)
+            if not la:
+                body = "Не помню последнюю запись — нечего поправлять."
+                _corr_ok = False
+            else:
+                old_kind = la.get("kind")
+                ref = la.get("ref")
+                la_text = la.get("text") or ""
+        if _corr_ok:
             _imap = {"note": "NOTE", "list": "LIST", "task": "TASK"}
             wrong_intent = _imap.get(old_kind, "?")
             right_intent = _imap.get(target, target.upper() if target else "?")
-            moved = False
-            if old_kind in ("note", "list") and target in ("note", "list"):
+            if old_kind == target:
+                _lbl = {"note": "заметка", "list": "список", "task": "задача"}.get(target, target)
+                body = f"Это уже {_lbl} — переносить некуда."
+            elif old_kind in ("note", "list") and target in ("note", "list"):
                 moved = await set_kind(user_id, ref, target)
                 if la_text:
                     await save_correction(user_id, la_text, wrong_intent, right_intent)
-                _label = "заметку" if target == "note" else "список"
-                body = f"✏️ Перенёс в {_label} №{ref}. Запомнил." if moved else "Не нашёл запись для переноса."
+                if moved:
+                    _src_lbl = "Список" if old_kind == "list" else "Заметка"
+                    _dst_lbl = "заметки" if target == "note" else "список"
+                    body = f"🔄 {_src_lbl} №{ref} перенесён в {_dst_lbl}."
+                else:
+                    body = f"Запись №{ref} не найдена."
             elif old_kind in ("note", "list") and target == "task":
                 n = await get_by_seq(user_id, ref)
-                src = n.text if n else la_text
-                task = await create_task(user_id=user_id, text=src or la_text)
+                src_text = n.text if n else la_text
+                task = await create_task(user_id=user_id, text=src_text or la_text)
                 await delete_by_seq(user_id, ref)
                 if la_text:
                     await save_correction(user_id, la_text, wrong_intent, right_intent)
-                body = f"✏️ Перенёс в задачи (№{task.id}). Запомнил."
+                body = f"🔄 Запись №{ref} перенесена в задачи (№{task.id})."
             elif old_kind == "task" and target in ("note", "list"):
                 from services.task_manager import delete_task_by_id
                 new_note = await create_note(user_id, la_text, kind=target)
@@ -290,17 +300,28 @@ async def _route_intent(
                 if la_text:
                     await save_correction(user_id, la_text, wrong_intent, right_intent)
                 _lbl = "заметку" if target == "note" else "список"
-                body = f"✏️ Перенёс в {_lbl} №{new_note.seq_num}. Запомнил."
+                body = f"🔄 Задача перенесена в {_lbl} №{new_note.seq_num}."
             else:
                 if la_text:
                     await save_correction(user_id, la_text, wrong_intent, right_intent)
                 body = "Поправку запомнил."
 
     elif intent == "DELETE_EXPENSE":
-        from services.finance import find_expenses_today, delete_expense, get_daily_total
-        amount = intent_data.get("amount", 0)
-        if not amount or amount <= 0:
-            body = "⚠️ Не смог распознать сумму."
+        from services.finance import find_expenses_today, delete_expense, delete_expense_by_seq, get_daily_total
+        day_seq = intent_data.get("day_seq")
+        amount  = intent_data.get("amount")
+        if day_seq is not None:
+            ok, desc = await delete_expense_by_seq(user_id, day_seq)
+            if not ok:
+                body = f"Трата №{day_seq} не найдена за сегодня."
+            else:
+                daily = await get_daily_total(user_id)
+                body = f"🗑 Трата №{day_seq} удалена"
+                if desc:
+                    body += f": {desc}"
+                body += f"\nСегодня потрачено: {daily['total']:.0f} руб."
+        elif not amount or amount <= 0:
+            body = "⚠️ Не смог распознать сумму или номер."
         else:
             found = await find_expenses_today(user_id, amount)
             if not found:
@@ -315,14 +336,26 @@ async def _route_intent(
                 body = f"🗑 Удалил: {amount:.0f} руб."
                 if e.description:
                     body += f" — {e.description}"
-                body += f" Сегодня потрачено: {daily['total']:.0f} руб."
+                body += f"\nСегодня потрачено: {daily['total']:.0f} руб."
 
     elif intent == "EDIT_EXPENSE":
-        from services.finance import find_expenses_today, update_expense, get_daily_total
-        old_amount = intent_data.get("old_amount", 0)
+        from services.finance import find_expenses_today, update_expense, edit_expense_by_seq, get_daily_total
+        day_seq    = intent_data.get("day_seq")
+        old_amount = intent_data.get("old_amount")
         new_amount = intent_data.get("new_amount", 0)
-        if not old_amount or not new_amount or new_amount <= 0:
-            body = "⚠️ Не смог распознать суммы."
+        if not new_amount or new_amount <= 0:
+            body = "⚠️ Не смог распознать новую сумму."
+        elif day_seq is not None:
+            ok, old_amt = await edit_expense_by_seq(user_id, day_seq, new_amount)
+            if not ok:
+                body = f"Трата №{day_seq} не найдена за сегодня."
+            else:
+                daily = await get_daily_total(user_id)
+                old_str = f"{old_amt:.0f}" if old_amt is not None else "?"
+                body = f"✏️ Трата №{day_seq}: было {old_str} руб → стало {new_amount:.0f} руб."
+                body += f"\nСегодня потрачено: {daily['total']:.0f} руб."
+        elif not old_amount:
+            body = "⚠️ Не смог распознать трату для изменения."
         else:
             found = await find_expenses_today(user_id, old_amount)
             if not found:
@@ -337,7 +370,27 @@ async def _route_intent(
                 body = f"✏️ Изменил: {old_amount:.0f} → {new_amount:.0f} руб."
                 if e.description:
                     body += f" — {e.description}"
-                body += f" Сегодня потрачено: {daily['total']:.0f} руб."
+                body += f"\nСегодня потрачено: {daily['total']:.0f} руб."
+
+    elif intent == "EXPENSE_LIST":
+        from services.finance import list_today_expenses, get_daily_total
+        expenses = await list_today_expenses(user_id)
+        if not expenses:
+            body = "Сегодня трат нет."
+        else:
+            daily = await get_daily_total(user_id)
+            lines = ["💰 Траты сегодня:"]
+            for e in expenses:
+                seq = f"№{e['day_seq']}" if e['day_seq'] else "№?"
+                cat = f" 📂 {e['category']}" if e['category'] else ""
+                desc = f" · {e['description']}" if e['description'] else ""
+                lines.append(f"{seq} · {e['amount']:.0f} руб{desc}{cat}")
+            lines.append(f"Итого: {daily['total']:.0f} руб.")
+            body = "\n".join(lines)
+
+    elif intent == "CLOSE_LIST":
+        amount = intent_data.get("amount")
+        body = await _shopping_close_list(amount, user_id)
 
     else:  # AI_CHAT / fallback
         mode = get_mode(transcript)
@@ -387,10 +440,18 @@ async def handle_voice(
     except Exception:
         pass
 
+    prefix = f"<i>Распознал: {transcript}</i>\n\n"
+
+    # М2: перехват режима закрытия списка (до классификации)
+    _close_resp = await _shopping_closing_resp(transcript, user_id)
+    if _close_resp is not None:
+        await message.answer(prefix + _close_resp, parse_mode="HTML")
+        return
+    # CLOSE_LIST теперь обрабатывается через _route_intent (интент от Haiku)
+
     # 3. Классифицируем текст и вызываем нужный сервис
     intents = classify_multiple(transcript)
 
-    prefix = f"<i>Распознал: {transcript}</i>\n\n"
     try:
         if len(intents) > 1 and all(item["intent"] == "TASK" for item in intents):
             lines = []
@@ -405,7 +466,7 @@ async def handle_voice(
             body = f"✅ Записал {len(intents)} задачи:\n" + "\n".join(lines)
         else:
             _fast = classify(transcript)
-            if _fast["intent"] in ("QUERY_NOTES", "REPORT", "CANCEL_TASK", "CHECK_ITEM", "DELETE_NOTE", "CORRECTION", "MARK_DONE", "SMART_QUERY", "DELETE_EXPENSE", "EDIT_EXPENSE"):
+            if _fast["intent"] in ("REPORT", "CANCEL_TASK", "CHECK_ITEM", "DELETE_NOTE", "CORRECTION", "MARK_DONE", "DELETE_EXPENSE", "EDIT_EXPENSE"):
                 intent_data = _fast
             else:
                 intent_data = await smart_classify(transcript, user_id)

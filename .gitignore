@@ -7,8 +7,6 @@ venv/
 *.egg-info/
 .pytest_cache/
 
-*.bak
-*.bak.*
 backups/
 *.sql.gz
 *.log
@@ -17,3 +15,4 @@ backups/
 patch_*.py
 # внутренняя документация проекта (не для публики)
 VASILISA_*.md
+*.bak*
