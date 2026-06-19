@@ -12,6 +12,7 @@ from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, C
 
 from config import REDIS_URL, USER_CONFIG
 from services.ai_engine import call_claude, get_mode, translate_text
+from services.intent_dispatch import dispatch
 from services.memory import ensure_collection, save_memory, save_correction
 from services.task_manager import create_task
 from services.notes import create_note, set_kind, save_last_action, get_last_action, get_list, add_item, get_list_with_counts, get_items, get_by_seq, toggle_item_by_text, delete_by_seq, update_title, delete_item_by_text, smart_search, count_archived_lists, purge_archived_lists
@@ -328,9 +329,8 @@ async def handle_translate_intent(
         await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
         return
     await _typing(message)
-    text   = intent_data.get("text") or message.text
-    result = await translate_text(user_id, text)
-    await _safe_answer(message, result, parse_mode="HTML")
+    result = await dispatch(intent_data, user_id, raw_text=message.text or "")
+    await _safe_answer(message, result.text, parse_mode=result.parse_mode)
 
 
 # 6. SearchModeFilter → следующее сообщение после "🌐 Найти в сети"

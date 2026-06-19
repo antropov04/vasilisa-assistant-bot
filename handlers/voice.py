@@ -11,6 +11,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from config import USER_CONFIG
 from scheduler.jobs import schedule_task_reminder
 from services.ai_engine import call_claude, get_mode, translate_text
+from services.intent_dispatch import dispatch
 from services.intent_router import classify, classify_multiple, smart_classify
 from services.task_manager import create_task, get_tasks
 from services.notes import create_note, save_last_action, set_kind, get_last_action, get_list, add_item, get_list_with_counts, get_items, get_by_seq, toggle_item_by_text, delete_by_seq, update_title, delete_item_by_text
@@ -157,8 +158,8 @@ async def _route_intent(
         body  = await search_and_verify(user_id=user_id, query=query)
 
     elif intent == "TRANSLATE":
-        text = intent_data.get("text") or transcript
-        body = await translate_text(user_id=user_id, text=text)
+        result = await dispatch(intent_data, user_id, raw_text=transcript)
+        body = result.text
 
     elif intent == "REPORT":
         from handlers.tasks import _format_task_list
