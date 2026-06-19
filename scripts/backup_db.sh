@@ -1,0 +1,26 @@
+#!/bin/bash
+set -euo pipefail
+
+BUCKET="vasilisa-assistant"
+DATE=$(date +%F)
+TMP="/tmp/vasilisa-db-${DATE}.sql.gz"
+
+# Дамп БД из контейнера + gzip
+docker exec assistant_postgres pg_dump -U bot assistant | gzip > "$TMP"
+
+# Загрузка в S3
+aws s3 cp "$TMP" "s3://${BUCKET}/backups/db-${DATE}.sql.gz"
+
+# Удалить временный файл
+rm -f "$TMP"
+
+# Чистка бэкапов старше 30 дней
+CUTOFF=$(date -d '30 days ago' +%F)
+aws s3 ls "s3://${BUCKET}/backups/" | awk '{print $4}' | while read f; do
+  fdate=$(echo "$f" | grep -oP '\d{4}-\d{2}-\d{2}' || true)
+  if [ -n "$fdate" ] && [ "$fdate" \< "$CUTOFF" ]; then
+    aws s3 rm "s3://${BUCKET}/backups/$f"
+  fi
+done
+
+echo "Backup OK: db-${DATE}.sql.gz"
