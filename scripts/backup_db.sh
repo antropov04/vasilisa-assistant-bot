@@ -1,7 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
-BUCKET="vasilisa-assistant"
+set -a
+source ~/projects/assistant-bot/.env
+set +a
+BUCKET="${S3_BUCKET}"
 DATE=$(date +%F)
 TMP="/tmp/vasilisa-db-${DATE}.sql.gz"
 
