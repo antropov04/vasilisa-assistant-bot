@@ -23,4 +23,7 @@ aws s3 ls "s3://${BUCKET}/backups/" | awk '{print $4}' | while read f; do
   fi
 done
 
+# Бэкап файла правды (notes)
+aws s3 cp ~/projects/assistant-bot/VASILISA_NOTES_REDESIGN.md "s3://${BUCKET}/backups/notes-${DATE}.md"
+
 echo "Backup OK: db-${DATE}.sql.gz"
