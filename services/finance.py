@@ -150,6 +150,70 @@ async def get_period_analytics(user_id: int, days: int = 7) -> dict:
     }
 
 
+async def get_month_analytics(user_id: int, year: int, month: int) -> dict:
+    """Аналитика трат за календарный месяц: сумма, топ-категории, сравнение с предыдущим месяцем."""
+    from datetime import date, timedelta
+
+    start_date = date(year, month, 1)
+    if month == 12:
+        end_date = date(year + 1, 1, 1)
+    else:
+        end_date = date(year, month + 1, 1)
+    if month == 1:
+        prev_start = date(year - 1, 12, 1)
+    else:
+        prev_start = date(year, month - 1, 1)
+    prev_end = start_date  # эксклюзивно
+
+    async with AsyncSessionLocal() as session:
+        cur = await session.execute(
+            select(func.coalesce(func.sum(Expense.amount), 0.0)).where(
+                Expense.user_id == user_id,
+                Expense.expense_date >= start_date,
+                Expense.expense_date < end_date,
+            )
+        )
+        cur_total = float(cur.scalar() or 0.0)
+
+        prev = await session.execute(
+            select(func.coalesce(func.sum(Expense.amount), 0.0)).where(
+                Expense.user_id == user_id,
+                Expense.expense_date >= prev_start,
+                Expense.expense_date < prev_end,
+            )
+        )
+        prev_total = float(prev.scalar() or 0.0)
+
+        _coalesce_cat = func.coalesce(Expense.category, "прочее")
+        cats = await session.execute(
+            select(
+                _coalesce_cat.label("cat"),
+                func.sum(Expense.amount).label("sum"),
+            ).where(
+                Expense.user_id == user_id,
+                Expense.expense_date >= start_date,
+                Expense.expense_date < end_date,
+            ).group_by(_coalesce_cat).order_by(func.sum(Expense.amount).desc())
+        )
+        categories = [{"category": r.cat, "sum": float(r.sum)} for r in cats]
+
+    if prev_total > 0:
+        change_pct = round((cur_total - prev_total) / prev_total * 100)
+    else:
+        change_pct = None
+
+    return {
+        "year": year,
+        "month": month,
+        "start_date": start_date.isoformat(),
+        "end_date": (end_date - timedelta(days=1)).isoformat(),
+        "total": cur_total,
+        "prev_total": prev_total,
+        "change_pct": change_pct,
+        "categories": categories,
+    }
+
+
 async def list_today_expenses(user_id: int) -> list[dict]:
     """Список трат за сегодня (Chisinau), отсортированных по day_seq."""
     today = _today_chisinau()
