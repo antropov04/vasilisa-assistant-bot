@@ -157,6 +157,10 @@ async def _route_intent(
         result = await dispatch(intent_data, user_id, raw_text=transcript)
         body = result.text
 
+    elif intent == "ANALYTICS":
+        result = await dispatch(intent_data, user_id, raw_text=transcript)
+        body = result.text
+
     elif intent == "TRANSLATE":
         result = await dispatch(intent_data, user_id, raw_text=transcript)
         body = result.text

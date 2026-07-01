@@ -491,7 +491,7 @@ async def smart_classify(text: str, user_id: int) -> dict:
         "10. ЗАПОМНИ явно (запомни что...) → REMEMBER | факт. Факт в разговоре → CHAT_FACT | категория | факт | уверенность.\n"
         "11. ПЕРЕВОД (переведи) → TRANSLATE | текст.\n"
         "12. ВЕБ-ПОИСК (найди в интернете, погугли, погода) → SEARCH | запрос.\n"
-        "13. АНАЛИТИКА (проанализируй траты за месяц) → ANALYTICS | дней.\n"
+        "13. АНАЛИТИКА трат (сколько потратил / проанализируй траты / расходы за период) → ANALYTICS | <период>. Форматы периода: today | yesterday | week | days=N | month=НАЗВАНИЕ (июнь) | month=YYYY-MM | range=YYYY-MM-DD:YYYY-MM-DD. Примеры: «сколько потратил сегодня»→ANALYTICS | today; «траты за вчера»→ANALYTICS | yesterday; «расходы за неделю»→ANALYTICS | week; «сколько за июнь»→ANALYTICS | month=июнь; «траты за последние 3 дня»→ANALYTICS | days=3.\n"
         "14. ОСТАЛЬНОЕ → CHAT | текст.\n"
         "\n"
         "Различай: EXPENSE (деньги ушли) vs LIST (ещё купить); LIST (купить вещи) vs TASK (создать новое дело) vs QUERY scope=tasks (показать существующие); QUERY scope=tasks (планы/дела/задачи) vs QUERY scope=all (конкретная тема-предмет); OPEN_LIST (старт сессии покупок / просмотр конкретной записи по номеру) vs QUERY|lists (обзор всех списков без номера). Одна строка = одно действие, несколько TASK = несколько строк.\n"
@@ -537,14 +537,11 @@ async def smart_classify(text: str, user_id: int) -> dict:
             return tasks[0]
         return {"intent": "MULTI_TASK", "tasks": tasks}
     if intent.startswith("ANALYTICS"):
-        _days = 7
         _parts = [p.strip() for p in result.split("|")]
-        if len(_parts) > 1:
-            import re as _re
-            _m = _re.search(r"[0-9]+", _parts[1])
-            if _m:
-                _days = int(_m.group(0))
-        return {"intent": "ANALYTICS", "days": _days}
+        period = _parts[1].strip() if len(_parts) > 1 else "week"
+        if period.isdigit():
+            period = f"days={period}"
+        return {"intent": "ANALYTICS", "period": period}
     if intent == "SEARCH":
         return {"intent": "SEARCH", "query": text}
     elif intent.startswith("DELETE_EXPENSE"):

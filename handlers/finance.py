@@ -147,5 +147,9 @@ async def handle_analytics_callback(callback: CallbackQuery) -> None:
 
 @router.message(IntentFilter("ANALYTICS"))
 async def handle_analytics_intent(message: Message, intent_data: dict) -> None:
-    days = intent_data.get("days", 7)
-    await _send_analytics(message, message.from_user.id, days)
+    from services.intent_dispatch import dispatch
+    if "period" not in intent_data and "days" in intent_data:
+        await _send_analytics(message, message.from_user.id, intent_data["days"])
+        return
+    result = await dispatch(intent_data, message.from_user.id, raw_text=message.text or "")
+    await message.answer(result.text, parse_mode=result.parse_mode)

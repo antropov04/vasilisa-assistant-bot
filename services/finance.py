@@ -96,6 +96,76 @@ async def get_daily_breakdown(
         return list(result.scalars().all())
 
 
+_MONTH_NAMES_NOM = ["", "январь", "февраль", "март", "апрель", "май", "июнь",
+                     "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"]
+
+_MONTHS_RU = {
+    "январь":1,"января":1,"февраль":2,"февраля":2,"март":3,"марта":3,
+    "апрель":4,"апреля":4,"май":5,"мая":5,"июнь":6,"июня":6,
+    "июль":7,"июля":7,"август":8,"августа":8,"сентябрь":9,"сентября":9,
+    "октябрь":10,"октября":10,"ноябрь":11,"ноября":11,"декабрь":12,"декабря":12,
+}
+
+
+def resolve_period(spec: str, today: "date | None" = None) -> dict:
+    """
+    Превращает period-спеку в границы дат.
+    Возвращает: {"start": date, "end": date (эксклюзивно), "label": str, "kind": str}
+    Форматы spec:
+      "today", "yesterday", "week", "days=N",
+      "month=YYYY-MM" или "month=<название>", "range=YYYY-MM-DD:YYYY-MM-DD"
+    При нераспознанном spec — дефолт "days=7".
+    """
+    from datetime import date, timedelta
+    if today is None:
+        today = _today_chisinau()
+    spec = (spec or "").strip().lower()
+
+    if spec == "today":
+        return {"start": today, "end": today + timedelta(days=1), "label": "сегодня", "kind": "day"}
+    if spec == "yesterday":
+        y = today - timedelta(days=1)
+        return {"start": y, "end": today, "label": "вчера", "kind": "day"}
+    if spec == "week":
+        return {"start": today - timedelta(days=6), "end": today + timedelta(days=1), "label": "за неделю", "kind": "window"}
+    if spec.startswith("days="):
+        try:
+            n = int(spec.split("=", 1)[1])
+        except ValueError:
+            n = 7
+        n = max(1, min(n, 366))
+        return {"start": today - timedelta(days=n - 1), "end": today + timedelta(days=1), "label": f"за {n} дн.", "kind": "window"}
+    if spec.startswith("month="):
+        val = spec.split("=", 1)[1].strip()
+        year = today.year
+        month = None
+        if "-" in val:
+            try:
+                y_s, m_s = val.split("-")
+                year = int(y_s)
+                month = int(m_s)
+            except ValueError:
+                month = None
+        elif val in _MONTHS_RU:
+            month = _MONTHS_RU[val]
+            if month > today.month:
+                year = today.year - 1
+        if month and 1 <= month <= 12:
+            start = date(year, month, 1)
+            end = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+            mname = _MONTH_NAMES_NOM[month]
+            return {"start": start, "end": end, "label": f"{mname} {year}", "kind": "month", "year": year, "month": month}
+    if spec.startswith("range="):
+        try:
+            a, b = spec.split("=", 1)[1].split(":")
+            start = date.fromisoformat(a)
+            end_incl = date.fromisoformat(b)
+            return {"start": start, "end": end_incl + timedelta(days=1), "label": f"{a}..{b}", "kind": "range"}
+        except (ValueError, IndexError):
+            pass
+    return {"start": today - timedelta(days=6), "end": today + timedelta(days=1), "label": "за неделю", "kind": "window"}
+
+
 async def get_period_analytics(user_id: int, days: int = 7) -> dict:
     """Аналитика трат за период: сумма, топ-категории, сравнение с прошлым периодом."""
     from datetime import timedelta
@@ -214,6 +284,41 @@ async def get_month_analytics(user_id: int, year: int, month: int) -> dict:
     }
 
 
+
+
+
+async def get_range_analytics(user_id: int, start, end, label: str = "", prev_start=None, prev_end=None) -> dict:
+    """Аналитика по произвольным границам [start, end). prev_* — предыдущий период для сравнения (опц)."""
+    async with AsyncSessionLocal() as session:
+        cur = await session.execute(
+            select(func.coalesce(func.sum(Expense.amount), 0.0)).where(
+                Expense.user_id == user_id,
+                Expense.expense_date >= start,
+                Expense.expense_date < end,
+            )
+        )
+        cur_total = float(cur.scalar() or 0.0)
+        prev_total = 0.0
+        if prev_start is not None and prev_end is not None:
+            prev = await session.execute(
+                select(func.coalesce(func.sum(Expense.amount), 0.0)).where(
+                    Expense.user_id == user_id,
+                    Expense.expense_date >= prev_start,
+                    Expense.expense_date < prev_end,
+                )
+            )
+            prev_total = float(prev.scalar() or 0.0)
+        _cc = func.coalesce(Expense.category, "прочее")
+        cats = await session.execute(
+            select(_cc.label("cat"), func.sum(Expense.amount).label("sum")).where(
+                Expense.user_id == user_id,
+                Expense.expense_date >= start,
+                Expense.expense_date < end,
+            ).group_by(_cc).order_by(func.sum(Expense.amount).desc())
+        )
+        categories = [{"category": r.cat, "sum": float(r.sum)} for r in cats]
+    change_pct = round((cur_total - prev_total) / prev_total * 100) if prev_total > 0 else None
+    return {"label": label, "total": cur_total, "prev_total": prev_total, "change_pct": change_pct, "categories": categories}
 
 async def list_month_expenses(user_id: int, year: int, month: int) -> list[dict]:
     """Список всех трат за календарный месяц (для снапшота)."""
