@@ -214,6 +214,28 @@ async def get_month_analytics(user_id: int, year: int, month: int) -> dict:
     }
 
 
+
+async def list_month_expenses(user_id: int, year: int, month: int) -> list[dict]:
+    """Список всех трат за календарный месяц (для снапшота)."""
+    from datetime import date
+    start_date = date(year, month, 1)
+    end_date = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    async with AsyncSessionLocal() as session:
+        rows = await session.execute(
+            select(Expense).where(
+                Expense.user_id == user_id,
+                Expense.expense_date >= start_date,
+                Expense.expense_date < end_date,
+            ).order_by(Expense.expense_date.asc(), Expense.created_at.asc())
+        )
+        items = rows.scalars().all()
+    return [{
+        "amount": float(e.amount),
+        "description": e.description,
+        "category": e.category or "прочее",
+        "expense_date": e.expense_date.isoformat(),
+    } for e in items]
+
 async def list_today_expenses(user_id: int) -> list[dict]:
     """Список трат за сегодня (Chisinau), отсортированных по day_seq."""
     today = _today_chisinau()

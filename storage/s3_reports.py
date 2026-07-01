@@ -106,3 +106,46 @@ async def save_daily_snapshot(user_id: int) -> bool:
     except Exception as e:
         logger.error("save_daily_snapshot failed: user=%s error=%s", user_id, e, exc_info=True)
         return False
+
+
+async def save_monthly_snapshot(user_id: int, year: int, month: int) -> bool:
+    """Снапшот итогов месяца в S3: {user_id}/monthly/YYYY-MM.json"""
+    from services.finance import get_month_analytics, list_month_expenses
+
+    if not S3_BUCKET:
+        logger.warning("S3_BUCKET не задан — monthly snapshot пропущен для user=%s", user_id)
+        return False
+
+    try:
+        analytics = await get_month_analytics(user_id, year, month)
+        expenses = await list_month_expenses(user_id, year, month)
+        payload = {
+            "user_id": user_id,
+            "year": year,
+            "month": month,
+            "generated_at": datetime.now(tz=CHISINAU).isoformat(),
+            "analytics": analytics,
+            "expenses": {"total": analytics["total"], "count": len(expenses), "list": expenses},
+        }
+
+        body = json.dumps(payload, ensure_ascii=False, indent=2)
+        s3_key = f"{user_id}/monthly/{year:04d}-{month:02d}.json"
+
+        s3 = boto3.client("s3")
+        s3.put_object(
+            Bucket=S3_BUCKET,
+            Key=s3_key,
+            Body=body.encode("utf-8"),
+            ContentType="application/json; charset=utf-8",
+        )
+
+        logger.info("Monthly snapshot saved: user=%s s3://%s/%s", user_id, S3_BUCKET, s3_key)
+        return True
+
+    except ClientError as e:
+        logger.error("Monthly snapshot S3 ClientError: user=%s %s", user_id, e.response["Error"]["Message"])
+        return False
+    except Exception as e:
+        logger.error("save_monthly_snapshot failed: user=%s %s", user_id, e, exc_info=True)
+        return False
+

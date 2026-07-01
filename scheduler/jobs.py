@@ -146,6 +146,38 @@ async def daily_report(bot) -> None:
             logger.error("Daily report error: user=%s error=%s", user_id, e)
 
 
+
+async def monthly_report(bot) -> None:
+    """1-го числа: итог закрытого месяца обоим юзерам + снапшот в S3."""
+    from services.finance import get_month_analytics, _today_chisinau
+    from storage.s3_reports import save_monthly_snapshot
+    today = _today_chisinau()
+    if today.month == 1:
+        year, month = today.year - 1, 12
+    else:
+        year, month = today.year, today.month - 1
+    mnames = ["", "январь", "февраль", "март", "апрель", "май", "июнь",
+              "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"]
+    for user_id in ALLOWED_USER_IDS:
+        try:
+            a = await get_month_analytics(user_id, year, month)
+            lines = [f"📊 <b>Итоги за {mnames[month]} {year}</b>", ""]
+            lines.append(f"Всего потрачено: <b>{a['total']:.2f}</b>")
+            if a["change_pct"] is not None:
+                sign = "+" if a["change_pct"] >= 0 else ""
+                lines.append(f"К прошлому месяцу: {sign}{a['change_pct']}%")
+            if a["categories"]:
+                lines.append("")
+                lines.append("<b>По категориям:</b>")
+                for c in a["categories"]:
+                    lines.append(f"• {c['category']}: {c['sum']:.2f}")
+            await bot.send_message(user_id, "\n".join(lines), parse_mode="HTML")
+            await save_monthly_snapshot(user_id, year, month)
+            logger.info("Monthly report sent: user=%s %d-%02d", user_id, year, month)
+        except Exception as e:
+            logger.error("monthly_report failed: user=%s %s", user_id, e, exc_info=True)
+
+
 # ─── 4. Инициализация планировщика ───────────────────────────────────────────
 
 async def setup_scheduler(bot) -> AsyncIOScheduler:
@@ -166,6 +198,17 @@ async def setup_scheduler(bot) -> AsyncIOScheduler:
         misfire_grace_time=300,
     )
     logger.info("Daily report job scheduled at 23:00 %s", TIMEZONE)
+
+    # Месячный отчёт 1-го числа в 00:30
+    scheduler.add_job(
+        monthly_report,
+        trigger=CronTrigger(day=1, hour=0, minute=30, timezone=TIMEZONE),
+        id="monthly_report",
+        args=[bot],
+        replace_existing=True,
+        misfire_grace_time=3600,
+    )
+    logger.info("Monthly report job scheduled at 1st 00:30 %s", TIMEZONE)
 
     # Загружаем активные задачи с remind_at в будущем.
     # БД хранит naive CHISINAU-локаль → сравниваем с naive now
