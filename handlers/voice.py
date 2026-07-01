@@ -126,32 +126,8 @@ async def _route_intent(
             body = "✅ Задача записана"
 
     elif intent == "EXPENSE":
-        # Если открыт активный список — пробуем отметить пункты вместо записи траты
-        _list_body = await _shopping_expense_ctx(intent_data, user_id)
-        if _list_body is not None:
-            body = _list_body
-        else:
-            from services.finance import add_expense, get_daily_total
-            amount      = intent_data.get("amount", 0)
-            description = intent_data.get("description")
-            if amount is None:
-                body = "⚠️ Не смог распознать сумму. Попробуй ещё раз."
-            else:
-                from services.intent_router import _guess_category
-                expense = await add_expense(user_id=user_id, amount=amount, description=description, category=_guess_category(description))
-                daily   = await get_daily_total(user_id)
-                from zoneinfo import ZoneInfo as _ZI
-                from datetime import datetime as _dt2
-                _today_str = _dt2.now(tz=_ZI("Europe/Chisinau")).strftime("%d.%m")
-                _seq_str = f" №{expense.day_seq} · {_today_str}:" if expense.day_seq else ""
-                body = f"💰 Записал{_seq_str} {expense.amount:.0f} руб."
-                if expense.description:
-                    body += f" — {expense.description}"
-                if expense.category:
-                    body += f"\n📂 {expense.category}"
-                if expense.amount == 0:
-                    body += "\n(сумму уточни позже)"
-                body += f"\nСегодня потрачено: {daily['total']:.0f} руб."
+        result = await dispatch(intent_data, user_id, raw_text=transcript)
+        body = result.text
 
     elif intent == "SEARCH":
         result = await dispatch(intent_data, user_id, raw_text=transcript)

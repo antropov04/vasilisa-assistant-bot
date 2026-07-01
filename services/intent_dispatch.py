@@ -10,6 +10,11 @@ from typing import Any, Optional
 from services.ai_engine import translate_text
 from services.web_search import search_and_verify
 from services.finance import resolve_period, get_range_analytics
+from services.finance import add_expense, get_daily_total
+from services.intent_router import _guess_category
+from handlers.shopping import handle_expense_with_list_ctx
+from datetime import datetime as _dt
+from zoneinfo import ZoneInfo as _ZI
 
 
 @dataclass
@@ -62,5 +67,31 @@ async def dispatch(
             lines.append("")
             lines.append("Трат за этот период нет.")
         return DispatchResult(text="\n".join(lines), parse_mode="HTML")
+
+
+    if intent == "EXPENSE":
+        description = intent_data.get("description")
+        amount = intent_data.get("amount")
+        list_resp = await handle_expense_with_list_ctx(intent_data, user_id)
+        if list_resp is not None:
+            return DispatchResult(text=list_resp, parse_mode="HTML")
+        if amount is None:
+            return DispatchResult(
+                text="Не могу распознать сумму. Попробуй: «потратил 150 рублей на кофе»",
+                parse_mode="HTML",
+            )
+        category = intent_data.get("category") or _guess_category(description)
+        expense = await add_expense(user_id, amount, description or None, category)
+        daily = await get_daily_total(user_id)
+        today_str = _dt.now(tz=_ZI("Europe/Chisinau")).strftime("%d.%m")
+        seq_str = f" №{expense.day_seq} · {today_str}:" if expense.day_seq else ""
+        desc_str = f" — {expense.description}" if expense.description else ""
+        cat_str = f"\n📂 {expense.category}" if expense.category else ""
+        hint = "\n(сумму уточни позже)" if expense.amount == 0 else ""
+        body = (
+            f"💰 Записал{seq_str} {expense.amount:.0f} руб.{desc_str}{cat_str}{hint}\n"
+            f"Сегодня потрачено: {daily['total']:.0f} руб."
+        )
+        return DispatchResult(text=body, parse_mode="HTML")
 
     raise NotImplementedError(f"intent {intent} not yet migrated to dispatch")

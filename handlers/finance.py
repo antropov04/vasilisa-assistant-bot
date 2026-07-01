@@ -37,11 +37,10 @@ class IntentFilter(Filter):
 
 @router.message(IntentFilter("EXPENSE"))
 async def handle_add_expense(message: Message, intent_data: dict[str, Any]) -> None:
-    user_id     = message.from_user.id
-    amount      = intent_data.get("amount")
-    description = intent_data.get("description")
+    from services.intent_dispatch import dispatch
+    user_id = message.from_user.id
 
-    # М2: если в режиме закрытия — сумма это итог чека для списка
+    # М2: если в режиме закрытия — сумма это итог чека для списка (pre-dispatch)
     _close_body = await _shopping_closing_resp(
         message.text or "", user_id, hint_amount=intent_data.get("amount")
     )
@@ -49,38 +48,11 @@ async def handle_add_expense(message: Message, intent_data: dict[str, Any]) -> N
         await message.answer(_close_body)
         return
 
-    # Если активный список открыт — пробуем отметить пункты вместо записи траты
-    list_body = await handle_expense_with_list_ctx(intent_data, user_id)
-    if list_body is not None:
-        await message.answer(list_body)
-        return
-
-    if amount is None:
-        await message.answer("Не могу распознать сумму. Попробуй: «потратил 150 рублей на кофе»")
-        return
-
-    expense = await add_expense(
-        user_id=user_id,
-        amount=amount,
-        description=description or None,
-        category=intent_data.get("category"),
-    )
-    daily = await get_daily_total(user_id)
-
-    from zoneinfo import ZoneInfo as _ZI
-    from datetime import datetime as _dt
-    _today_str = _dt.now(tz=_ZI("Europe/Chisinau")).strftime("%d.%m")
-    seq_str = f" №{expense.day_seq} · {_today_str}:" if expense.day_seq else ""
-    desc_str = f" — {expense.description}" if expense.description else ""
-    cat_str = f"\n📂 {expense.category}" if expense.category else ""
-    hint = "\n(сумму уточни позже)" if expense.amount == 0 else ""
-    await message.answer(
-        f"💰 Записал{seq_str} {expense.amount:.0f} руб.{desc_str}{cat_str}{hint}\n"
-        f"Сегодня потрачено: {daily['total']:.0f} руб."
-    )
+    result = await dispatch(intent_data, user_id, raw_text=message.text or "")
+    await message.answer(result.text, parse_mode=result.parse_mode)
     logger.info(
-        "Expense added: user=%s amount=%.2f description=%s",
-        user_id, expense.amount, expense.description,
+        "Expense dispatch: user=%s amount=%s description=%s",
+        user_id, intent_data.get("amount"), intent_data.get("description"),
     )
 
 
