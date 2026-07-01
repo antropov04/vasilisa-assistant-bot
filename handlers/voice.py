@@ -288,36 +288,53 @@ async def _route_intent(
                 body = "Поправку запомнил."
 
     elif intent == "DELETE_EXPENSE":
-        from services.finance import find_expenses_today, delete_expense, delete_expense_by_seq, get_daily_total
-        day_seq = intent_data.get("day_seq")
-        amount  = intent_data.get("amount")
-        if day_seq is not None:
-            ok, desc = await delete_expense_by_seq(user_id, day_seq)
-            if not ok:
-                body = f"Трата №{day_seq} не найдена за сегодня."
+        from services.finance import find_expenses_today, delete_expense, delete_expense_by_seq, get_daily_total, delete_last_expenses
+        if intent_data.get("last"):
+            n = int(intent_data["last"])
+            r = await delete_last_expenses(user_id, n)
+            if r.get("empty"):
+                body = "За сегодня трат нет — нечего удалять."
+            elif r["count"] == 0:
+                body = "Не удалось удалить."
             else:
+                logger.info("DELETE last=%d: user=%s deleted seqs=%s", n, user_id, [d["day_seq"] for d in r["deleted"]])
                 daily = await get_daily_total(user_id)
-                body = f"🗑 Трата №{day_seq} удалена"
-                if desc:
-                    body += f": {desc}"
-                body += f"\nСегодня потрачено: {daily['total']:.0f} руб."
-        elif not amount or amount <= 0:
-            body = "⚠️ Не смог распознать сумму или номер."
+                _lines = [f"🗑 Удалено трат: {r['count']}"]
+                for d in r["deleted"]:
+                    _desc = d["desc"] or "(без описания)"
+                    _lines.append(f"• №{d['day_seq']}: {_desc}")
+                _lines.append(f"Сегодня потрачено: {daily['total']:.0f} руб.")
+                body = "\n".join(_lines)
         else:
-            found = await find_expenses_today(user_id, amount)
-            if not found:
-                body = f"Не нашёл трату {amount:.0f} руб. за сегодня."
-            elif len(found) > 1:
-                lines = ", ".join(e.description or "(без описания)" for e in found)
-                body = f"Нашёл {len(found)} траты по {amount:.0f} руб.: {lines}. Уточни описание."
+            day_seq = intent_data.get("day_seq")
+            amount  = intent_data.get("amount")
+            if day_seq is not None:
+                ok, desc = await delete_expense_by_seq(user_id, day_seq)
+                if not ok:
+                    body = f"Трата №{day_seq} не найдена за сегодня."
+                else:
+                    daily = await get_daily_total(user_id)
+                    body = f"🗑 Трата №{day_seq} удалена"
+                    if desc:
+                        body += f": {desc}"
+                    body += f"\nСегодня потрачено: {daily['total']:.0f} руб."
+            elif not amount or amount <= 0:
+                body = "⚠️ Не смог распознать сумму или номер."
             else:
-                e = found[0]
-                await delete_expense(user_id, e.id)
-                daily = await get_daily_total(user_id)
-                body = f"🗑 Удалил: {amount:.0f} руб."
-                if e.description:
-                    body += f" — {e.description}"
-                body += f"\nСегодня потрачено: {daily['total']:.0f} руб."
+                found = await find_expenses_today(user_id, amount)
+                if not found:
+                    body = f"Не нашёл трату {amount:.0f} руб. за сегодня."
+                elif len(found) > 1:
+                    lines = ", ".join(e.description or "(без описания)" for e in found)
+                    body = f"Нашёл {len(found)} траты по {amount:.0f} руб.: {lines}. Уточни описание."
+                else:
+                    e = found[0]
+                    await delete_expense(user_id, e.id)
+                    daily = await get_daily_total(user_id)
+                    body = f"🗑 Удалил: {amount:.0f} руб."
+                    if e.description:
+                        body += f" — {e.description}"
+                    body += f"\nСегодня потрачено: {daily['total']:.0f} руб."
 
     elif intent == "EDIT_EXPENSE":
         from services.finance import find_expenses_today, update_expense, edit_expense_by_seq, get_daily_total

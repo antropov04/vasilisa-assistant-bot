@@ -528,7 +528,25 @@ async def handle_delete_expense(message: Message, intent_data: dict[str, Any]) -
     if user_id not in USER_CONFIG:
         await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
         return
-    from services.finance import find_expenses_today, delete_expense, delete_expense_by_seq, get_daily_total
+    from services.finance import find_expenses_today, delete_expense, delete_expense_by_seq, get_daily_total, delete_last_expenses
+    if intent_data.get("last"):
+        n = int(intent_data["last"])
+        r = await delete_last_expenses(user_id, n)
+        if r.get("empty"):
+            await _safe_answer(message, "За сегодня трат нет — нечего удалять.")
+            return
+        if r["count"] == 0:
+            await _safe_answer(message, "Не удалось удалить.")
+            return
+        logger.info("DELETE last=%d: user=%s deleted seqs=%s", n, user_id, [d["day_seq"] for d in r["deleted"]])
+        daily = await get_daily_total(user_id)
+        lines = [f"🗑 Удалено трат: {r['count']}"]
+        for d in r["deleted"]:
+            desc = d["desc"] or "(без описания)"
+            lines.append(f"• №{d['day_seq']}: {desc}")
+        lines.append(f"Сегодня потрачено: {daily['total']:.0f} руб.")
+        await _safe_answer(message, "\n".join(lines))
+        return
     day_seq = intent_data.get("day_seq")
     amount  = intent_data.get("amount")
     if day_seq is not None:

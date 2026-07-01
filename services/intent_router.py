@@ -466,7 +466,7 @@ async def smart_classify(text: str, user_id: int) -> dict:
         "отметь масло → CHECK_ITEM | | масло\n"
         "нужно купить молоко и хлеб → LIST | продукты | молоко; хлеб\n"
         "6. ПЕРЕНОС ТИПА (перенеси список N в заметки, это не задача а заметка) → CORRECTION | target=note|list|task | seq_num=N_или_пусто.\n"
-        "7. ТРАТА по номеру: удали трату/покупку/расход N → DELETE_EXPENSE | day_seq=N. Измени трату N на M → EDIT_EXPENSE | day_seq=N | new_amount=M. Номер цифрой или словом (вторую=2), синонимы трата/затрата/покупка/расход.\n"
+        "7. ТРАТА по номеру: удали трату N → DELETE_EXPENSE | day_seq=N; удали N последних трат («удали последние три», «удали последнюю трату»→last=1) → DELETE_EXPENSE | last=N; удали трату на сумму X → DELETE_EXPENSE | amount=X. Различай: «трату 3» / «третью» = day_seq=3; «последние 3» / «три последних» = last=3. Измени трату N на M → EDIT_EXPENSE | day_seq=N | new_amount=M. Номер цифрой или словом.\n"
         "8. ЗАПИСЬ: удали заметку/список N → DELETE_NOTE | N. Переименуй N в X → RENAME_NOTE | N | X. Удали пункт X из списка N → DEL_ITEM | N | X.\n"
         "   ОТКРЫТЬ список для сессии покупок (открой, начни, буду отмечать, я в магазине) → OPEN_LIST | N. ТОЛЬКО для старта отметки покупок, НЕ для просмотра.\n"
         "   ПРОСМОТР содержимого записи без старта сессии (покажи, посмотри, что в списке) → OPEN_LIST | N тоже, НО «покажи список N» без контекста покупок → QUERY | lists | | | .\n"
@@ -547,18 +547,38 @@ async def smart_classify(text: str, user_id: int) -> dict:
     elif intent.startswith("DELETE_EXPENSE"):
         import re as _re
         _parts = [pp.strip() for pp in result.strip().split("|")]
+        _last = None
         _seq = None
+        _amt = None
         for _p in _parts[1:]:
-            _m = _re.search(r"day_seq\s*=\s*(\d+)", _p)
+            _m = _re.search(r"last\s*=\s*(\d+)", _p)
             if _m:
-                _seq = int(_m.group(1))
+                _last = int(_m.group(1))
                 break
-        if _seq is None:
+        if _last is None:
             for _p in _parts[1:]:
-                _m = _re.search(r"\d+", _p)
+                _m = _re.search(r"day_seq\s*=\s*(\d+)", _p)
                 if _m:
-                    _seq = int(_m.group())
+                    _seq = int(_m.group(1))
                     break
+            for _p in _parts[1:]:
+                _m = _re.search(r"amount\s*=\s*([0-9.]+)", _p)
+                if _m:
+                    try:
+                        _amt = float(_m.group(1))
+                    except ValueError:
+                        _amt = None
+                    break
+            if _seq is None and _amt is None:
+                for _p in _parts[1:]:
+                    _m = _re.search(r"\d+", _p)
+                    if _m:
+                        _seq = int(_m.group())
+                        break
+        if _last is not None:
+            return {"intent": "DELETE_EXPENSE", "last": _last}
+        if _amt is not None:
+            return {"intent": "DELETE_EXPENSE", "amount": _amt}
         if _seq is not None:
             return {"intent": "DELETE_EXPENSE", "day_seq": _seq}
         return classify(text)

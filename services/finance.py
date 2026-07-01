@@ -365,6 +365,23 @@ async def list_today_expenses(user_id: int) -> list[dict]:
     ]
 
 
+
+
+async def delete_last_expenses(user_id: int, n: int) -> dict:
+    """Удаляет N последних трат за сегодня по day_seq. Возвращает {deleted, count, empty}."""
+    items = await list_today_expenses(user_id)
+    if not items:
+        return {"deleted": [], "count": 0, "empty": True}
+    if n < 1:
+        n = 1
+    to_delete = items[-n:] if n < len(items) else items[:]
+    deleted = []
+    for it in to_delete:
+        ok, desc = await delete_expense_by_seq(user_id, it["day_seq"])
+        if ok:
+            deleted.append({"day_seq": it["day_seq"], "desc": desc, "amount": it["amount"]})
+    return {"deleted": deleted, "count": len(deleted), "empty": False}
+
 async def find_expenses_today(user_id: int, amount: float) -> list[Expense]:
     """Ищет расходы за сегодня по сумме."""
     today = _today_chisinau()
