@@ -14,7 +14,7 @@ from services.finance import add_expense, get_daily_total
 from services.intent_router import _guess_category
 from handlers.shopping import handle_expense_with_list_ctx
 from services.task_manager import create_task
-from services.notes import save_last_action
+from services.notes import save_last_action, create_note, add_item
 from datetime import datetime as _dt
 from zoneinfo import ZoneInfo as _ZI
 
@@ -134,5 +134,26 @@ async def dispatch(
             when = f" — {task.remind_at.strftime('%d.%m в %H:%M')}" if task.remind_at else ""
             lines.append(f"• {task.text}{when}")
         return DispatchResult(text="\n".join(lines), post_actions=actions)
+
+
+    if intent == "NOTE":
+        title = intent_data.get("title") or (intent_data.get("text") or raw_text)
+        body_text = intent_data.get("text") or raw_text
+        note = await create_note(user_id, title, body=body_text)
+        await save_last_action(user_id, "note", note.seq_num, raw_text or title)
+        return DispatchResult(text=f"📝 Заметка {note.seq_num} сохранена: {note.title}")
+
+    if intent == "LIST":
+        title = intent_data.get("title") or "список"
+        items = intent_data.get("items") or []
+        note = await create_note(user_id, title, kind="list")
+        await save_last_action(user_id, "list", note.seq_num, raw_text or title)
+        for it in items:
+            await add_item(user_id, note.seq_num, it)
+        if items:
+            body = f"📋 Список {note.seq_num} «{note.title}»:\n" + "\n".join(f"☐ {x}" for x in items)
+        else:
+            body = f"📋 Список {note.seq_num} «{note.title}» создан (пустой)"
+        return DispatchResult(text=body)
 
     raise NotImplementedError(f"intent {intent} not yet migrated to dispatch")

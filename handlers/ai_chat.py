@@ -458,11 +458,9 @@ async def handle_note_intent(message: Message, intent_data: dict[str, Any]) -> N
     if user_id not in USER_CONFIG:
         await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
         return
-    _title = intent_data.get("title") or (intent_data.get("text") or message.text)
-    _body = intent_data.get("text") or message.text
-    note = await create_note(user_id, _title, body=_body)
-    await save_last_action(user_id, "note", note.seq_num, (message.text or _title))
-    await _safe_answer(message, f"📝 Заметка {note.seq_num} сохранена: {note.title}")
+    from services.intent_dispatch import dispatch
+    result = await dispatch(intent_data, user_id, raw_text=message.text or "")
+    await _safe_answer(message, result.text, parse_mode=result.parse_mode)
 
 
 @router.message(IntentFilter("LIST"))
@@ -471,17 +469,9 @@ async def handle_list_intent(message: Message, intent_data: dict[str, Any]) -> N
     if user_id not in USER_CONFIG:
         await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
         return
-    title = intent_data.get("title") or "список"
-    items = intent_data.get("items") or []
-    note = await create_note(user_id, title, kind="list")
-    await save_last_action(user_id, "list", note.seq_num, (message.text or title))
-    for it in items:
-        await add_item(user_id, note.seq_num, it)
-    if items:
-        body = f"📋 Список {note.seq_num} «{note.title}»:\n" + "\n".join(f"☐ {x}" for x in items)
-    else:
-        body = f"📋 Список {note.seq_num} «{note.title}» создан (пустой)"
-    await _safe_answer(message, body)
+    from services.intent_dispatch import dispatch
+    result = await dispatch(intent_data, user_id, raw_text=message.text or "")
+    await _safe_answer(message, result.text, parse_mode=result.parse_mode)
 
 
 @router.message(IntentFilter("OPEN_LIST"))

@@ -149,23 +149,12 @@ async def _route_intent(
         body = _fmt_notes_list(rows)
 
     elif intent == "NOTE":
-        _title = intent_data.get("title") or (intent_data.get("text") or transcript)
-        _body = intent_data.get("text") or transcript
-        note = await create_note(user_id, _title, body=_body)
-        await save_last_action(user_id, "note", note.seq_num, transcript)
-        body = f"📝 Заметка {note.seq_num} сохранена: {note.title}"
+        result = await dispatch(intent_data, user_id, raw_text=transcript)
+        body = result.text
 
     elif intent == "LIST":
-        title = intent_data.get("title") or "список"
-        items = intent_data.get("items") or []
-        note = await create_note(user_id, title, kind="list")
-        await save_last_action(user_id, "list", note.seq_num, transcript)
-        for it in items:
-            await add_item(user_id, note.seq_num, it)
-        if items:
-            body = f"📋 Список {note.seq_num} «{note.title}»:\n" + "\n".join(f"☐ {x}" for x in items)
-        else:
-            body = f"📋 Список {note.seq_num} «{note.title}» создан (пустой)"
+        result = await dispatch(intent_data, user_id, raw_text=transcript)
+        body = result.text
 
     elif intent == "OPEN_LIST":
         body = await _shopping_open_list(intent_data, user_id)
