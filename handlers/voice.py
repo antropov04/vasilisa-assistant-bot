@@ -113,17 +113,11 @@ async def _route_intent(
     """
     intent = intent_data.get("intent")
 
-    if intent == "TASK":
-        text      = intent_data.get("text") or transcript
-        remind_at = intent_data.get("remind_at")
-        task = await create_task(user_id=user_id, text=text, remind_at=remind_at)
-        await save_last_action(user_id, "task", task.id, transcript)
-        if scheduler and task.remind_at:
-            schedule_task_reminder(scheduler, bot, task)  # sync, без await
-        if task.remind_at:
-            body = f"✅ Задача записана. Напомню в {task.remind_at.strftime('%d.%m в %H:%M')}"
-        else:
-            body = "✅ Задача записана"
+    if intent in ("TASK", "MULTI_TASK"):
+        from handlers._dispatch_exec import run_post_actions
+        result = await dispatch(intent_data, user_id, scheduler=scheduler, bot=bot, raw_text=transcript)
+        run_post_actions(result, bot, scheduler)
+        body = result.text
 
     elif intent == "EXPENSE":
         result = await dispatch(intent_data, user_id, raw_text=transcript)

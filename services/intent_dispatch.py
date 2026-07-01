@@ -13,6 +13,8 @@ from services.finance import resolve_period, get_range_analytics
 from services.finance import add_expense, get_daily_total
 from services.intent_router import _guess_category
 from handlers.shopping import handle_expense_with_list_ctx
+from services.task_manager import create_task
+from services.notes import save_last_action
 from datetime import datetime as _dt
 from zoneinfo import ZoneInfo as _ZI
 
@@ -23,6 +25,7 @@ class DispatchResult:
     photo_bytes: Optional[bytes] = None
     keyboard: Any = None
     parse_mode: Optional[str] = None  # "HTML" | "MarkdownV2" | None
+    post_actions: list = field(default_factory=list)
     extra: dict = field(default_factory=dict)
 
 
@@ -31,6 +34,7 @@ async def dispatch(
     user_id: int,
     *,
     scheduler: Any = None,
+    bot: Any = None,
     raw_text: str = "",
 ) -> DispatchResult:
     intent = intent_data.get("intent", "")
@@ -93,5 +97,42 @@ async def dispatch(
             f"Сегодня потрачено: {daily['total']:.0f} руб."
         )
         return DispatchResult(text=body, parse_mode="HTML")
+
+
+    if intent == "TASK":
+        text = (intent_data.get("text") or raw_text or "").strip()
+        if len(text) > 350:
+            return DispatchResult(text=f"⚠️ Слишком длинный текст задачи ({len(text)} символов). Сократи.")
+        remind_at = intent_data.get("remind_at")
+        task = await create_task(user_id, text, remind_at)
+        await save_last_action(user_id, "task", task.id, raw_text or task.text)
+        actions = []
+        if task.remind_at:
+            actions.append({"type": "schedule_reminder", "task": task})
+            when = f". Напомню в {task.remind_at.strftime('%d.%m в %H:%M')}"
+        else:
+            when = ""
+        return DispatchResult(text=f"✅ Задача записана{when}", post_actions=actions)
+
+    if intent == "MULTI_TASK":
+        tasks_list = intent_data.get("tasks") or []
+        created = []
+        actions = []
+        for t in tasks_list:
+            t_text = (t.get("text") if isinstance(t, dict) else str(t)).strip()
+            if not t_text or len(t_text) > 350:
+                continue
+            t_remind = t.get("remind_at") if isinstance(t, dict) else None
+            task = await create_task(user_id, t_text, t_remind)
+            created.append(task)
+            if task.remind_at:
+                actions.append({"type": "schedule_reminder", "task": task})
+        if created:
+            await save_last_action(user_id, "task", created[-1].id, raw_text)
+        lines = [f"✅ Записано задач: {len(created)}"]
+        for task in created:
+            when = f" — {task.remind_at.strftime('%d.%m в %H:%M')}" if task.remind_at else ""
+            lines.append(f"• {task.text}{when}")
+        return DispatchResult(text="\n".join(lines), post_actions=actions)
 
     raise NotImplementedError(f"intent {intent} not yet migrated to dispatch")

@@ -110,48 +110,23 @@ async def handle_smart_multiple_tasks(
     intent_data: dict[str, Any],
     scheduler: AsyncIOScheduler,
 ) -> None:
-    user_id = message.from_user.id
-    tasks_list = intent_data.get("tasks", [])
-    lines = []
-    for item in tasks_list:
-        task = await create_task(user_id=user_id, text=item["text"], remind_at=item["remind_at"])
-        logger.info("Smart multi-task created: user=%s task_id=%s", user_id, task.id)
-        if task.remind_at:
-            schedule_task_reminder(scheduler, message.bot, task)
-            lines.append(f"• {task.text} — {task.remind_at.strftime('%d.%m в %H:%M')}")
-        else:
-            lines.append(f"• {task.text}")
-    summary = "\n".join(lines)
-    await message.answer(f"✅ Записал {len(tasks_list)} задачи:\n{summary}")
+    from services.intent_dispatch import dispatch
+    from handlers._dispatch_exec import run_post_actions
+    result = await dispatch(intent_data, message.from_user.id, scheduler=scheduler, bot=message.bot, raw_text=message.text or "")
+    run_post_actions(result, message.bot, scheduler)
+    await message.answer(result.text, parse_mode=result.parse_mode)
 
 
 # ─── Хендлер: создание задачи (intent = TASK) ────────────────────────────────
 
 @router.message(IntentFilter("TASK"))
 async def handle_create_task(message: Message, intent_data: dict[str, Any], scheduler: AsyncIOScheduler) -> None:
-    user_id   = message.from_user.id
-    text      = intent_data.get("text") or message.text
-    remind_at = intent_data.get("remind_at")
-
-    if text and len(text) > 350:
-        await message.answer(
-            "⚠️ Текст слишком длинный для задачи ("
-            + str(len(text)) + " символов). Похоже на заметку или статью, "
-            "а не на напоминание. Сформулируй задачу короче."
-        )
-        return
-
-    task = await create_task(user_id=user_id, text=text, remind_at=remind_at)
-    logger.info("Task created: user=%s task_id=%s", user_id, task.id)
-    from services.notes import save_last_action
-    await save_last_action(user_id, "task", task.id, (message.text or task.text))
-
-    if task.remind_at:
-        schedule_task_reminder(scheduler, message.bot, task)
-        time_str = task.remind_at.strftime("%d.%m в %H:%M")
-        await message.answer(f"✅ Задача записана. Напомню в {time_str}")
-    else:
-        await message.answer("✅ Задача записана")
+    from services.intent_dispatch import dispatch
+    from handlers._dispatch_exec import run_post_actions
+    result = await dispatch(intent_data, message.from_user.id, scheduler=scheduler, bot=message.bot, raw_text=message.text or "")
+    run_post_actions(result, message.bot, scheduler)
+    logger.info("Task dispatch: user=%s intent=%s", message.from_user.id, intent_data.get("intent"))
+    await message.answer(result.text, parse_mode=result.parse_mode)
 
 
 # ─── Хендлер: список всех задач ──────────────────────────────────────────────
