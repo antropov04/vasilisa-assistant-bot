@@ -154,8 +154,8 @@ async def _route_intent(
                 body += f"\nСегодня потрачено: {daily['total']:.0f} руб."
 
     elif intent == "SEARCH":
-        query = intent_data.get("query") or transcript
-        body  = await search_and_verify(user_id=user_id, query=query)
+        result = await dispatch(intent_data, user_id, raw_text=transcript)
+        body = result.text
 
     elif intent == "TRANSLATE":
         result = await dispatch(intent_data, user_id, raw_text=transcript)

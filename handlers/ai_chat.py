@@ -314,9 +314,8 @@ async def handle_search_intent(
         await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
         return
     await _typing(message)
-    query  = intent_data.get("query") or message.text
-    result = await search_and_verify(user_id, query)
-    await _safe_answer(message, result, parse_mode="HTML")
+    result = await dispatch(intent_data, user_id, raw_text=message.text or "")
+    await _safe_answer(message, result.text, parse_mode=result.parse_mode)
 
 
 # 5. IntentFilter("TRANSLATE") → явный интент перевода, приоритет над Redis-флагом
