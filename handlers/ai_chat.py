@@ -519,6 +519,25 @@ async def handle_delete_expense(message: Message, intent_data: dict[str, Any]) -
         await _safe_answer(message, "⛔ Нет API-ключа для твоего аккаунта")
         return
     from services.finance import find_expenses_today, delete_expense, delete_expense_by_seq, get_daily_total, delete_last_expenses
+    if intent_data.get("all_period"):
+        from services.finance import resolve_period, count_expenses_in_period
+        spec = intent_data["all_period"]
+        p = resolve_period(spec)
+        preview = await count_expenses_in_period(user_id, p["start"], p["end"])
+        if preview["count"] == 0:
+            await _safe_answer(message, f"Трат {p['label']} нет — нечего удалять.")
+            return
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="🗑 Да, удалить", callback_data=f"delexp_all:{spec}"),
+            InlineKeyboardButton(text="Отмена", callback_data="delexp_all:cancel"),
+        ]])
+        await _safe_answer(
+            message,
+            f"Удалить <b>{preview['count']}</b> трат {p['label']} на <b>{preview['total']:.2f}</b>?",
+            parse_mode="HTML",
+            reply_markup=kb,
+        )
+        return
     if intent_data.get("last"):
         n = int(intent_data["last"])
         r = await delete_last_expenses(user_id, n)
@@ -869,6 +888,27 @@ async def handle_purge_archive_callback(callback: CallbackQuery) -> None:
         text = "Отмена. Закрытые списки сохранены."
     try:
         await callback.message.edit_text(text)
+    except Exception:
+        pass
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("delexp_all:"))
+async def cb_delexp_all(callback: CallbackQuery) -> None:
+    user_id = callback.from_user.id
+    payload = callback.data.split(":", 1)[1]
+    if payload == "cancel":
+        try:
+            await callback.message.edit_text("Отменено.")
+        except Exception:
+            pass
+        await callback.answer()
+        return
+    from services.finance import resolve_period, delete_expenses_in_period
+    p = resolve_period(payload)
+    n = await delete_expenses_in_period(user_id, p["start"], p["end"])
+    try:
+        await callback.message.edit_text(f"🗑 Удалено трат {p['label']}: {n}")
     except Exception:
         pass
     await callback.answer()

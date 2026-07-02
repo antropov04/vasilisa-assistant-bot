@@ -253,7 +253,7 @@ def classify(text: str) -> dict[str, Any]:
             return {"intent": "CORRECTION", "target": _target, "seq_num": _seq_num}
 
     # CANCEL_TASK — отмена/удаление задач
-    if any(w in lower for w in _CANCEL_WORDS):
+    if any(w in lower for w in _CANCEL_WORDS) and "трат" not in lower and "расход" not in lower:
         is_all = any(w in lower for w in _CANCEL_ALL_WORDS)
         return {"intent": "CANCEL_TASK", "all": is_all}
 
@@ -466,7 +466,7 @@ async def smart_classify(text: str, user_id: int) -> dict:
         "отметь масло → CHECK_ITEM | | масло\n"
         "нужно купить молоко и хлеб → LIST | продукты | молоко; хлеб\n"
         "6. ПЕРЕНОС ТИПА (перенеси список N в заметки, это не задача а заметка) → CORRECTION | target=note|list|task | seq_num=N_или_пусто.\n"
-        "7. ТРАТА по номеру: удали трату N → DELETE_EXPENSE | day_seq=N; удали N последних трат («удали последние три», «удали последнюю трату»→last=1) → DELETE_EXPENSE | last=N; удали трату на сумму X → DELETE_EXPENSE | amount=X. Различай: «трату 3» / «третью» = day_seq=3; «последние 3» / «три последних» = last=3. Измени трату N на M → EDIT_EXPENSE | day_seq=N | new_amount=M. Номер цифрой или словом.\n"
+        "7. ТРАТА по номеру: удали трату N → DELETE_EXPENSE | day_seq=N; удали N последних трат («удали последние три», «удали последнюю трату»→last=1) → DELETE_EXPENSE | last=N; удали трату на сумму X → DELETE_EXPENSE | amount=X. Удали ВСЕ траты за период → DELETE_EXPENSE | all=ПЕРИОД (форматы периода как в ANALYTICS: today/yesterday/week/days=N/month=НАЗВАНИЕ/range=YYYY-MM-DD:YYYY-MM-DD). Примеры: «удали все траты за сегодня»→all=today; «очисти траты за июнь»→all=month=июнь; «удали все за вчера»→all=yesterday. ВАЖНО: слова ТРАТЫ/расходы → DELETE_EXPENSE, а слова ЗАДАЧИ/дела → CANCEL_TASK — не путать. Различай: «трату 3» / «третью» = day_seq=3; «последние 3» / «три последних» = last=3. Измени трату N на M → EDIT_EXPENSE | day_seq=N | new_amount=M. Номер цифрой или словом.\n"
         "8. ЗАПИСЬ: удали заметку/список N → DELETE_NOTE | N. Переименуй N в X → RENAME_NOTE | N | X. Удали пункт X из списка N → DEL_ITEM | N | X.\n"
         "   ОТКРЫТЬ список для сессии покупок (открой, начни, буду отмечать, я в магазине) → OPEN_LIST | N. ТОЛЬКО для старта отметки покупок, НЕ для просмотра.\n"
         "   ПРОСМОТР содержимого записи без старта сессии (покажи, посмотри, что в списке) → OPEN_LIST | N тоже, НО «покажи список N» без контекста покупок → QUERY | lists | | | .\n"
@@ -548,6 +548,14 @@ async def smart_classify(text: str, user_id: int) -> dict:
     elif intent.startswith("DELETE_EXPENSE"):
         import re as _re
         _parts = [pp.strip() for pp in result.strip().split("|")]
+        _all_period = None
+        for _p in _parts[1:]:
+            _m = _re.search(r"all\s*=\s*(.+)$", _p)
+            if _m:
+                _all_period = _m.group(1).strip()
+                break
+        if _all_period:
+            return {"intent": "DELETE_EXPENSE", "all_period": _all_period}
         _last = None
         _seq = None
         _amt = None

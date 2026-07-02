@@ -382,6 +382,35 @@ async def delete_last_expenses(user_id: int, n: int) -> dict:
             deleted.append({"day_seq": it["day_seq"], "desc": desc, "amount": it["amount"]})
     return {"deleted": deleted, "count": len(deleted), "empty": False}
 
+
+async def delete_expenses_in_period(user_id: int, start, end) -> int:
+    """Удаляет все траты в [start, end). Возвращает число удалённых."""
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            sa_delete(Expense).where(
+                Expense.user_id == user_id,
+                Expense.expense_date >= start,
+                Expense.expense_date < end,
+            ).returning(Expense.id)
+        )
+        await session.commit()
+        return len(result.fetchall())
+
+
+async def count_expenses_in_period(user_id: int, start, end) -> dict:
+    """Считает траты в периоде для превью подтверждения. {count, total}."""
+    async with AsyncSessionLocal() as session:
+        r = await session.execute(
+            select(func.count(Expense.id), func.coalesce(func.sum(Expense.amount), 0.0)).where(
+                Expense.user_id == user_id,
+                Expense.expense_date >= start,
+                Expense.expense_date < end,
+            )
+        )
+        row = r.one()
+        return {"count": row[0], "total": float(row[1])}
+
+
 async def find_expenses_today(user_id: int, amount: float) -> list[Expense]:
     """Ищет расходы за сегодня по сумме."""
     today = _today_chisinau()
