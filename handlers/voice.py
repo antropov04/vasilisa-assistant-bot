@@ -41,7 +41,7 @@ async def transcribe_voice(audio_bytes: bytes, api_key: str) -> str:
 
     _WHISPER_MODELS = [
         "openai/whisper-large-v3-turbo",
-        "groq/whisper-large-v3",
+        "openai/whisper-large-v3",
     ]
     last_error: Exception = ValueError("No transcription models available")
     async with httpx.AsyncClient(timeout=30) as client:
@@ -119,7 +119,7 @@ async def _route_intent(
         run_post_actions(result, bot, scheduler)
         body = result.text
 
-    elif intent == "EXPENSE":
+    elif intent in ("EXPENSE", "MULTI_EXPENSE"):
         result = await dispatch(intent_data, user_id, raw_text=transcript)
         body = result.text
 

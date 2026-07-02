@@ -437,7 +437,7 @@ async def smart_classify(text: str, user_id: int) -> dict:
         f"Решай по СМЫСЛУ и СТРУКТУРЕ фразы, а не по отдельным словам. Сегодня: {_today} ({_weekday}).\n"
         "\n"
         "Правила (читай сверху вниз, бери первое подходящее):\n"
-        "1. ДЕНЬГИ ПОТРАЧЕНЫ (потратил, купил X за N, заплатил) → EXPENSE | сумма | описание | категория. Нет суммы но \"купил <предмет>\" без списка → EXPENSE | 0 | предмет | категория. Категории: продукты, аптека, одежда, бытовая химия, кафе, транспорт, развлечения, прочее — по смыслу, не ясно → прочее.\n"
+        "1. ДЕНЬГИ ПОТРАЧЕНЫ (потратил, купил X за N, заплатил) → EXPENSE | сумма | описание | категория. Нет суммы но \"купил <предмет>\" без списка → EXPENSE | 0 | предмет | категория. Категории: продукты, аптека, одежда, бытовая химия, кафе, транспорт, развлечения, прочее — по смыслу, не ясно → прочее. Несколько трат в одной фразе («на сигареты 37 и 5 на такси», «кофе 40 и автобус 15») → несколько строк EXPENSE, каждая своей строкой.\n"
         "2. НАМЕРЕНИЕ КУПИТЬ + предметы (нужно купить, купить, надо взять) → LIST | тема | предмет; предмет; ... Неважно какие предметы, структура решает. Тема 1-2 слова по смыслу, не ясна → покупки.\n"
         "3. ДЕЛО СО СРОКОМ (напомни, не забыть, дата/время) → TASK | YYYY-MM-DD HH:MM | текст (без времени → TASK | - | текст). Несколько дел → несколько строк TASK.\n"
         f"4. ПРОСМОТР «что у меня / покажи» → QUERY | scope | тема | date_from | date_to.\n"
@@ -613,23 +613,36 @@ async def smart_classify(text: str, user_id: int) -> dict:
     elif intent == "EXPENSE_LIST" or intent.startswith("EXPENSE_LIST"):
         return {"intent": "EXPENSE_LIST"}
     elif intent.startswith("EXPENSE"):
-        _parts = [p.strip() for p in result.strip().split("|")]
-        if len(_parts) >= 2:
-            import re as _re
+        import re as _re
+        expenses = []
+        for line in result.strip().splitlines():
+            line = line.strip()
+            if not line.upper().startswith("EXPENSE"):
+                continue
+            _parts = [p.strip() for p in line.split("|")]
+            if len(_parts) < 2:
+                continue
             _amt_str = _parts[1].replace(",", ".")
             try:
                 _nums = _re.findall(r"[0-9]+(?:\.[0-9]+)?", _amt_str)
                 _amount = float(sum(float(x) for x in _nums)) if _nums else None
             except Exception:
                 _amount = None
-            if _amount and _amount > 0:
-                return {
-                    "intent":      "EXPENSE",
-                    "amount":      _amount,
-                    "description": _parts[2] if len(_parts) > 2 else None,
-                    "category":    _guess_category(_parts[2] if len(_parts) > 2 else None),
-                }
-        return classify(text)  # fallback
+            if not _amount or _amount <= 0:
+                continue
+            _desc = _parts[2] if len(_parts) > 2 else None
+            _cat = _parts[3] if len(_parts) > 3 and _parts[3] else _guess_category(_desc)
+            expenses.append({
+                "intent":      "EXPENSE",
+                "amount":      _amount,
+                "description": _desc,
+                "category":    _cat,
+            })
+        if not expenses:
+            return classify(text)  # fallback
+        if len(expenses) == 1:
+            return expenses[0]
+        return {"intent": "MULTI_EXPENSE", "expenses": expenses}
     elif intent == "TRANSLATE":
         clean = _remove_triggers(text, _TRANSLATE_WORDS)
         return {"intent": "TRANSLATE", "text": clean or text.strip()}

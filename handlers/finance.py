@@ -56,6 +56,20 @@ async def handle_add_expense(message: Message, intent_data: dict[str, Any]) -> N
     )
 
 
+# ─── Хендлер: несколько трат за раз (intent = MULTI_EXPENSE) ─────────────────
+
+@router.message(IntentFilter("MULTI_EXPENSE"))
+async def handle_add_multi_expense(message: Message, intent_data: dict[str, Any]) -> None:
+    from services.intent_dispatch import dispatch
+    user_id = message.from_user.id
+    result = await dispatch(intent_data, user_id, raw_text=message.text or "")
+    await message.answer(result.text, parse_mode=result.parse_mode)
+    logger.info(
+        "MultiExpense dispatch: user=%s count=%s",
+        user_id, len(intent_data.get("expenses") or []),
+    )
+
+
 # ─── Хендлер: расходы за сегодня ─────────────────────────────────────────────
 
 @router.message(F.text == "💰 Расходы сегодня")

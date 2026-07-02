@@ -183,10 +183,10 @@ async def delete_task_by_id(user_id: int, task_id: int) -> bool:
         await session.commit()
         return res.rowcount > 0
 
-async def delete_all_tasks(user_id: int) -> int:
+async def delete_all_tasks(user_id: int) -> list[int]:
     """
     Удаляет все задачи пользователя со статусом 'new'.
-    Возвращает количество удалённых записей.
+    Возвращает список id удалённых записей.
     """
     async with AsyncSessionLocal() as session:
         result = await session.execute(
@@ -195,7 +195,7 @@ async def delete_all_tasks(user_id: int) -> int:
             .returning(Task.id)
         )
         await session.commit()
-        return len(result.fetchall())
+        return [row[0] for row in result.fetchall()]
 
 
 async def list_tasks_in_range(

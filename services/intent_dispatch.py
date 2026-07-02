@@ -98,6 +98,30 @@ async def dispatch(
         )
         return DispatchResult(text=body, parse_mode="HTML")
 
+    if intent == "MULTI_EXPENSE":
+        expenses_list = intent_data.get("expenses") or []
+        created = []
+        for e in expenses_list:
+            if not isinstance(e, dict):
+                continue
+            amt = e.get("amount")
+            if amt is None or amt <= 0:
+                continue
+            desc = e.get("description") or None
+            cat = e.get("category") or _guess_category(desc)
+            exp = await add_expense(user_id, amt, desc, cat)
+            created.append(exp)
+        daily = await get_daily_total(user_id)
+        today_str = _dt.now(tz=_ZI("Europe/Chisinau")).strftime("%d.%m")
+        lines = [f"💰 Записано трат: {len(created)}"]
+        for exp in created:
+            seq_str = f"№{exp.day_seq} · {today_str}:" if exp.day_seq else ""
+            desc_str = f" — {exp.description}" if exp.description else ""
+            cat_str = f" [{exp.category}]" if exp.category else ""
+            lines.append(f"• {seq_str} {exp.amount:.0f} руб.{desc_str}{cat_str}")
+        lines.append(f"Сегодня потрачено: {daily['total']:.0f} руб.")
+        return DispatchResult(text="\n".join(lines), parse_mode="HTML")
+
 
     if intent == "TASK":
         text = (intent_data.get("text") or raw_text or "").strip()
