@@ -500,20 +500,29 @@ async def smart_classify(text: str, user_id: int) -> dict:
         + f"\nСообщение: {text}\n\nОтвет:"
     )
 
-    try:
-        result = await call_openrouter_raw(
-            user_id=user_id,
-            messages=[{"role": "user", "content": prompt}],
-            model="anthropic/claude-haiku-4-5",
-            max_tokens=400,
-        )
-        intent = result.strip().upper()
-        if not intent:
-            print(f"FALLBACK to regex: {text}")
-            return classify(text)
-    except Exception as _exc:
-        print(f"FALLBACK to regex: {text} (error: {_exc})")
+    # Haiku с одним retry: пустой ответ или сбой → повтор, и только потом fallback
+    import asyncio as _asyncio
+    result = ""
+    for _attempt in range(2):
+        try:
+            result = await call_openrouter_raw(
+                user_id=user_id,
+                messages=[{"role": "user", "content": prompt}],
+                model="anthropic/claude-haiku-4-5",
+                max_tokens=400,
+            )
+            if result and result.strip():
+                break
+        except Exception as _exc:
+            print(f"Haiku attempt {_attempt+1} failed: {_exc}")
+            if _attempt == 0:
+                await _asyncio.sleep(0.5)
+                continue
+            result = ""
+    if not result or not result.strip():
+        print(f"FALLBACK to regex (Haiku dead after 2 tries): {text}")
         return classify(text)
+    intent = result.strip().upper()
 
     if intent.startswith("TASK"):
         tasks = []
